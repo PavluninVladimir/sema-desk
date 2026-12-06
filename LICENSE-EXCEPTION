@@ -1,0 +1,22 @@
+Sema Mac — the menu bar interface of the Sema machine resident
+Copyright (C) 2026 Vladimir Pavlunin
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 only (AGPL-3.0-only). See LICENSE.
+
+Additional permission under GNU AGPL version 3 section 7
+
+Programs that talk to Sema Mac only through its protocol (JSON lines over
+standard input and output, described in PROTOCOL.md) — first of all the Sema
+machine resident that starts it — are not covered works or modifications of
+Sema Mac.
+
+---
+
+Дополнительное разрешение по разделу 7 GNU AGPL версии 3
+
+Программы, которые говорят с приложением только через его протокол (строки
+JSON по стандартному вводу и выводу, PROTOCOL.md), — прежде всего житель
+машины Сёмы, который его запускает, — не являются охватываемыми
+произведениями или изменениями приложения.

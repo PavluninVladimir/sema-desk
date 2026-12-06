@@ -1,0 +1,81 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Сборка
+        run: ./build.sh dist
+      - name: Бандл цел
+        run: |
+          APP="build/SemaMac.app"
+          lipo -archs "$APP/Contents/MacOS/semadesk" | tr ' ' '\n' | sort | tr '\n' ' ' | grep -qx 'arm64 x86_64 '
+          codesign --verify --strict "$APP"
+          plutil -lint "$APP/Contents/Info.plist"
+          cd dist && shasum -a 256 -c SHA256SUMS
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Выпуск: каждое слияние в main после зелёных проверок — номер
+  # «главная.младшая.выпуск» (version.sh), sema-mac.zip и SHA256SUMS. Этот
+  # выпуск житель машины сам находит и ставит.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, secrets]
+    runs-on: macos-15
+    concurrency:
+      group: publish-sema-mac
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # номер выпуска считается по истории main — нужна вся история
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Номер выпуска
+        run: |
+          VERSION=$(SEMA_MAC_RELEASE=1 ./version.sh)
+          if ! printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}'; then
+            echo "Номер выпуска не сложился: «$VERSION»"
+            exit 1
+          fi
+          echo "Выпуск $VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Сборка и суммы
+        run: |
+          VERSION="$VERSION" ./build.sh dist
+          cd dist && shasum -a 256 -c SHA256SUMS
+      - name: Бандл называет свой номер
+        run: |
+          test "$(plutil -extract CFBundleShortVersionString raw "build/SemaMac.app/Contents/Info.plist")" = "$VERSION"
+      - name: Публикация выпуска
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" != "$GITHUB_SHA" ]; then
+            echo "Основная ветка уже обновилась, этот запуск пропущен."
+            exit 0
+          fi
+          if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "sema-mac $VERSION" --generate-notes --latest \
+              dist/sema-mac.zip dist/SHA256SUMS
+          fi
