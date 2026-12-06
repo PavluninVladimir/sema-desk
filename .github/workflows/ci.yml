@@ -17,20 +17,20 @@ jobs:
         run: ./build.sh dist
       - name: Бандл цел
         run: |
-          APP="build/SemaMac.app"
-          lipo -archs "$APP/Contents/MacOS/semadesk" | tr ' ' '\n' | sort | tr '\n' ' ' | grep -qx 'arm64 x86_64 '
+          APP="build/SemaDesk.app"
+          lipo -archs "$APP/Contents/MacOS/SemaDesk" | tr ' ' '\n' | sort | tr '\n' ' ' | grep -qx 'arm64 x86_64 '
           codesign --verify --strict "$APP"
           plutil -lint "$APP/Contents/Info.plist"
           cd dist && shasum -a 256 -c SHA256SUMS
       - name: Снимок окна настроек
         run: |
-          (echo '{"вид":"состояние","связь":true,"с":"15:17","ждут":9,"адрес":"https://sema.example","житель":"1.0.2"}'; sleep 8) \
-            | SEMA_MAC_SNAPSHOT="$PWD/settings.png" "build/SemaMac.app/Contents/MacOS/semadesk" >/dev/null
+          (echo '{"вид":"состояние","связь":true,"с":"15:17","ждут":9,"адрес":"https://sema.example","агент":"1.0.2"}'; sleep 8) \
+            | SEMA_DESK_SNAPSHOT="$PWD/settings.png" "build/SemaDesk.app/Contents/MacOS/SemaDesk" >/dev/null
           test -s settings.png
       - name: Снимок окна журнала
         run: |
-          (echo '{"вид":"журнал","сначала":true,"конец":300,"записи":[{"время":"2026-09-07 10:17:36","раздел":"связь","уровень":"внимание","текст":"связь с Сёмой: EOF (попробую через 1m4s)"},{"время":"2026-09-07 10:18:40","раздел":"связь","уровень":"обычное","текст":"связь с Сёмой установлена: sema.example:8766"},{"время":"2026-09-07 10:19:00","раздел":"память","уровень":"ошибка","текст":"заметка от «Codex» в /repo не дошла: области памяти не выданы"}]}'; sleep 8) \
-            | SEMA_MAC_SNAPSHOT="$PWD/journal.png" SEMA_MAC_SNAPSHOT_WINDOW=журнал "build/SemaMac.app/Contents/MacOS/semadesk" >/dev/null
+          (echo '{"вид":"журнал","сначала":true,"конец":300,"записи":[{"время":"2026-09-07 10:17:36","раздел":"связь","уровень":"внимание","текст":"связь с Сёмой: EOF (попробую через 1m4s)"},{"время":"2026-09-07 10:18:40","раздел":"связь","уровень":"обычное","текст":"связь с Сёмой установлена: sema.example:8766"},{"время":"2026-09-07 10:19:00","раздел":"память","уровень":"ошибка","текст":"заметка от «Codex» в /repo не дошла: области памяти не выданы","настроить":{"подпись":"Выдать области памяти","экран":"memory~areas"}}]}'; sleep 8) \
+            | SEMA_DESK_SNAPSHOT="$PWD/journal.png" SEMA_DESK_SNAPSHOT_WINDOW=журнал "build/SemaDesk.app/Contents/MacOS/SemaDesk" >/dev/null
           test -s journal.png
       - uses: actions/upload-artifact@v4
         with:
@@ -50,14 +50,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Выпуск: каждое слияние в main после зелёных проверок — номер
-  # «главная.младшая.выпуск» (version.sh), sema-mac.zip и SHA256SUMS. Этот
-  # выпуск житель машины сам находит и ставит.
+  # «главная.младшая.выпуск» (version.sh), sema-desk.zip и SHA256SUMS. Этот
+  # выпуск агент сам находит и ставит.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build, secrets]
     runs-on: macos-15
     concurrency:
-      group: publish-sema-mac
+      group: publish-sema-desk
     permissions:
       contents: write
     env:
@@ -70,7 +70,7 @@ jobs:
           persist-credentials: false
       - name: Номер выпуска
         run: |
-          VERSION=$(SEMA_MAC_RELEASE=1 ./version.sh)
+          VERSION=$(SEMA_DESK_RELEASE=1 ./version.sh)
           if ! printf '%s\n' "$VERSION" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}'; then
             echo "Номер выпуска не сложился: «$VERSION»"
             exit 1
@@ -83,7 +83,7 @@ jobs:
           cd dist && shasum -a 256 -c SHA256SUMS
       - name: Бандл называет свой номер
         run: |
-          test "$(plutil -extract CFBundleShortVersionString raw "build/SemaMac.app/Contents/Info.plist")" = "$VERSION"
+          test "$(plutil -extract CFBundleShortVersionString raw "build/SemaDesk.app/Contents/Info.plist")" = "$VERSION"
       - name: Публикация выпуска
         run: |
           if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" != "$GITHUB_SHA" ]; then
@@ -92,6 +92,6 @@ jobs:
           fi
           if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "sema-mac $VERSION" --generate-notes --latest \
-              dist/sema-mac.zip dist/SHA256SUMS
+              --title "Sema Desk $VERSION" --generate-notes --latest \
+              dist/sema-desk.zip dist/SHA256SUMS
           fi

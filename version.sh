@@ -5,8 +5,8 @@
 # VERSION, даёт «.0»; следующее — «.1». Тот же порядок, что у Сёмы.
 #
 # Сборка не из чистой main получает «-dev»: такой номер ещё не занят
-# выпуском и не должен с ним совпасть, а сборку руками житель машины не
-# ставит. Выпуск в CI ставит SEMA_MAC_RELEASE=1.
+# выпуском и не должен с ним совпасть, а сборку руками агент не
+# ставит. Выпуск в CI ставит SEMA_DESK_RELEASE=1.
 set -eu
 cd "$(dirname "$0")"
 file=VERSION
@@ -17,7 +17,7 @@ if [ -z "$since" ]; then
 	exit 0
 fi
 v="$base.$(git rev-list --count --first-parent "$since..HEAD")"
-if [ "${SEMA_MAC_RELEASE:-}" != 1 ]; then
+if [ "${SEMA_DESK_RELEASE:-}" != 1 ]; then
 	if [ -n "$(git status --porcelain --untracked-files=no)" ] || [ "$(git branch --show-current)" != main ]; then
 		v="$v-dev"
 	fi

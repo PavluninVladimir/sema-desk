@@ -1,10 +1,10 @@
-// sema-mac — интерфейс жителя машины (sema-agent) на маке: значок у часов,
+// Sema Desk — приложение агента Сёмы (sema-agent) на маке: значок в строке меню,
 // меню, окно настроек и уведомления Сёмы.
 //
-// Всё решение принимает житель машины: сюда приходят строки JSON —
+// Всё решение принимает агент: сюда приходят строки JSON —
 // состояние и уведомления, отсюда уходят нажатия и ответ «показал»
 // (PROTOCOL.md). Своей памяти у приложения нет: упало и поднялось — значок
-// снова расскажет то, что скажет житель машины. Запускает, держит и
+// снова расскажет то, что скажет агент. Запускает, держит и
 // обновляет приложение тоже он.
 
 import AppKit
@@ -12,7 +12,7 @@ import Foundation
 import SwiftUI
 import UserNotifications
 
-// protocolVersion — номер разговора с жителем машины. Меняется только
+// protocolVersion — номер разговора с агентом. Меняется только
 // несовместимой правкой: новые виды строк и поля обе стороны пропускают
 // молча.
 let protocolVersion = 1
@@ -30,7 +30,7 @@ func say(_ v: [String: Any]) {
 
 let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
 
-// Model — что сказал житель машины. Меню и окно настроек рисуются из одного
+// Model — что сказал агент. Меню и окно настроек рисуются из одного
 // и того же, поэтому никогда не расходятся.
 final class Model: ObservableObject {
     @Published var link = false
@@ -47,20 +47,24 @@ final class Model: ObservableObject {
     }
 
     var versionsLine: String {
-        "Сёма у часов \(appVersion) · житель \(agent.isEmpty ? "—" : agent)"
+        "Приложение \(appVersion) · агент \(agent.isEmpty ? "—" : agent)"
     }
 }
 
-// LogEntry — запись журнала жителя: раздел и уровень назвал житель.
+// LogEntry — запись журнала агента: раздел и уровень назвал агент.
 struct LogEntry: Identifiable {
     let id: Int
     let at: String // «2026-09-07 07:39:04»
     let section: String
     let level: String
     let text: String
+    // где это чинится: подпись кнопки и экран Сёмы или «macos:…»; пусто —
+    // настройкой не исправить
+    var fixLabel = ""
+    var fixScreen = ""
 }
 
-// Journal — записи журнала жителя в окне. Житель отдаёт их кусками по
+// Journal — записи журнала агента в окне. Агент отдаёт их кусками по
 // смещению в файле: первый раз хвост, дальше только новое.
 final class Journal: ObservableObject {
     @Published var entries: [LogEntry] = [] // от старых к новым
@@ -76,10 +80,10 @@ final class Journal: ObservableObject {
         say(["вид": "журнал?", "после": end, "сколько": 5000])
     }
 
-    // stale — ответа нет: старый житель журнал не отдаёт
+    // stale — ответа нет: старый агент журнал не отдаёт
     func checkStale() {
         if let asked, Date().timeIntervalSince(asked) > 5, entries.isEmpty, problem.isEmpty {
-            problem = "Житель машины не отдаёт журнал — он старше этого приложения и обновится сам. Пока журнал открывается файлом."
+            problem = "Агент не отдаёт журнал — он старше этого приложения и обновится сам. Пока журнал открывается файлом."
         }
     }
 
@@ -96,10 +100,13 @@ final class Journal: ObservableObject {
             var add: [LogEntry] = []
             add.reserveCapacity(raw.count)
             for r in raw {
+                let fix = r["настроить"] as? [String: Any]
                 add.append(LogEntry(id: nextID, at: r["время"] as? String ?? "",
                                     section: r["раздел"] as? String ?? "прочее",
                                     level: r["уровень"] as? String ?? "обычное",
-                                    text: r["текст"] as? String ?? ""))
+                                    text: r["текст"] as? String ?? "",
+                                    fixLabel: fix?["подпись"] as? String ?? "",
+                                    fixScreen: fix?["экран"] as? String ?? ""))
                 nextID += 1
             }
             entries.append(contentsOf: add)
@@ -172,6 +179,17 @@ struct JournalView: View {
         let shown = journal.entries.reversed().filter { matches($0) }
         var counts: [String: Int] = [:]
         for e in journal.entries where matches(e, ignoringSection: true) { counts[e.section, default: 0] += 1 }
+        var fixIndex: [String: Int] = [:]
+        var fixes: [(screen: String, label: String, count: Int, last: String)] = []
+        for e in journal.entries where !e.fixScreen.isEmpty {
+            if let i = fixIndex[e.fixScreen] {
+                fixes[i].count += 1
+                fixes[i].last = e.at
+            } else {
+                fixIndex[e.fixScreen] = fixes.count
+                fixes.append((e.fixScreen, e.fixLabel, 1, e.at))
+            }
+        }
         let today = dayFormat.string(from: Date())
         var errors = 0, drops = 0, todayAll = 0
         for e in journal.entries where e.at.hasPrefix(today) {
@@ -217,6 +235,19 @@ struct JournalView: View {
             if !journal.problem.isEmpty {
                 Text(journal.problem).foregroundStyle(.orange).font(.callout)
             }
+            if !fixes.isEmpty {
+                // что чинится настройкой: одна кнопка на экран, сколько раз
+                // и когда последний — по всем загруженным записям
+                HStack(spacing: 8) {
+                    Text("Нужно настроить:").foregroundStyle(.secondary)
+                    ForEach(fixes, id: \.screen) { f in
+                        Button("\(f.label) · \(f.count)") { act("настроить:" + f.screen) }
+                            .help("последний раз \(shortTime(f.last)) — откроется экран, где это настраивается")
+                    }
+                    Spacer()
+                }
+                .font(.callout)
+            }
             Table(shown, selection: $filter.selection) {
                 TableColumn("Время") { e in
                     Text(shortTime(e.at)).monospacedDigit().foregroundStyle(.secondary)
@@ -230,8 +261,16 @@ struct JournalView: View {
                 }
                 .width(min: 100, ideal: 120, max: 150)
                 TableColumn("Что") { e in
-                    Text(e.text).lineLimit(2).help(e.text)
-                        .foregroundStyle(e.level == "ошибка" ? Color.red : Color.primary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(e.text).lineLimit(2).help(e.text)
+                            .foregroundStyle(e.level == "ошибка" ? Color.red : Color.primary)
+                        if !e.fixScreen.isEmpty {
+                            Spacer(minLength: 4)
+                            Button(e.fixLabel + " →") { act("настроить:" + e.fixScreen) }
+                                .buttonStyle(.link)
+                                .help("Открыть, где это настраивается")
+                        }
+                    }
                 }
             }
             .contextMenu(forSelectionType: LogEntry.ID.self) { ids in
@@ -298,12 +337,12 @@ struct SettingsView: View {
                 }
             }
             Section {
-                LabeledContent("Сёма у часов", value: appVersion)
-                LabeledContent("Житель машины", value: model.agent.isEmpty ? "—" : model.agent)
+                LabeledContent("Приложение", value: appVersion)
+                LabeledContent("Агент", value: model.agent.isEmpty ? "—" : model.agent)
             } header: {
                 Text("Версии")
             } footer: {
-                Text("Обновляются сами из выпусков на GitHub: приложение — без вопросов, житель — как выбрано на его экране в Сёме («по кнопке» или «сам»).")
+                Text("Обновляются сами из выпусков на GitHub: приложение — без вопросов, агент — как выбрано на его экране в Сёме («по кнопке» или «сам»).")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Уведомления") {
@@ -315,7 +354,7 @@ struct SettingsView: View {
             }
             Section("Журнал") {
                 HStack {
-                    Text("Что делал житель машины: связь, память, код, обновления — с поиском и разделами").foregroundStyle(.secondary)
+                    Text("Что делал агент: связь, память, код, обновления — с поиском и разделами").foregroundStyle(.secondary)
                     Spacer()
                     Button("Открыть журнал") { act("журнал") }
                 }
@@ -343,20 +382,20 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             self.checkNotifications()
         }
         draw()
-        // первым делом — кто мы: житель машины пишет версию в журнал и по
+        // первым делом — кто мы: агент пишет версию в журнал и по
         // номеру протокола решает, понимаем ли мы друг друга
         say(["вид": "привет", "версия": appVersion, "протокол": protocolVersion])
         listen()
-        if let path = ProcessInfo.processInfo.environment["SEMA_MAC_SNAPSHOT"], !path.isEmpty {
+        if let path = ProcessInfo.processInfo.environment["SEMA_DESK_SNAPSHOT"], !path.isEmpty {
             snapshot(to: path)
         }
     }
 
     // snapshot — проверка без рук: окно настроек картинкой в файл и выход.
-    // Состояние приходит обычной строкой по stdin, как от жителя машины.
+    // Состояние приходит обычной строкой по stdin, как от агента.
     func snapshot(to path: String) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            let journal = ProcessInfo.processInfo.environment["SEMA_MAC_SNAPSHOT_WINDOW"] == "журнал"
+            let journal = ProcessInfo.processInfo.environment["SEMA_DESK_SNAPSHOT_WINDOW"] == "журнал"
             if journal { self.openJournal() } else { self.openSettings() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 guard let view = (journal ? self.journalWindow : self.settings)?.contentView,
@@ -377,7 +416,7 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         let подпись = model.link ? "Сёма на связи" : "Связи с Сёмой нет"
         button.image = NSImage(systemSymbolName: name, accessibilityDescription: подпись)
         button.image?.isTemplate = true
-        // сколько ждёт — прямо у часов: число, когда есть что читать, и
+        // сколько ждёт — прямо в строке меню: число, когда есть что читать, и
         // точка, когда всё разобрано. Так значок отвечает, не открывая меню
         button.title = model.waiting > 0 ? " \(model.waiting)" : " •"
         button.toolTip = подпись
@@ -435,7 +474,7 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             let follow = Binding(get: { self.follow }, set: { self.follow = $0; if $0 { self.journal.request() } })
             let view = JournalView(journal: journal, follow: follow, filter: JournalFilter()) { [weak self] what in self?.act(what) }
             let w = NSWindow(contentViewController: NSHostingController(rootView: view))
-            w.title = "Журнал жителя машины"
+            w.title = "Журнал агента"
             w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
             w.isReleasedWhenClosed = false
             w.setContentSize(NSSize(width: 960, height: 620))
@@ -465,7 +504,7 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             let host = NSHostingController(rootView: view)
             host.sizingOptions = .preferredContentSize
             let w = NSWindow(contentViewController: host)
-            w.title = "Сёма у часов"
+            w.title = "Настройки"
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
             w.center()
@@ -483,11 +522,16 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         case "переподключиться": reconnect()
         case "журнал": openJournal()
         case "файл журнала": say(["вид": "пункт", "что": "журнал"])
-        case "уведомления":
+        case "уведомления", "настроить:macos:notifications":
             if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                 NSWorkspace.shared.open(url)
             }
-        default: break
+        default:
+            // «настроить:<экран>» — экран Сёмы, где это чинится: открывает
+            // агент, он знает адрес Сёмы
+            if what.hasPrefix("настроить:") {
+                say(["вид": "нажали", "экран": String(what.dropFirst("настроить:".count))])
+            }
         }
     }
 
@@ -505,7 +549,7 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         }
     }
 
-    // ---- разговор с жителем машины ----
+    // ---- разговор с агентом ----
 
     func listen() {
         DispatchQueue.global(qos: .utility).async {
@@ -526,7 +570,8 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             model.err = msg["ошибка"] as? String ?? ""
             model.waiting = msg["ждут"] as? Int ?? 0
             model.address = msg["адрес"] as? String ?? model.address
-            model.agent = msg["житель"] as? String ?? model.agent
+            // агент до 1.0.5 называл поле «житель»
+            model.agent = (msg["агент"] ?? msg["житель"]) as? String ?? model.agent
             draw()
         case "уведомление":
             show(msg)

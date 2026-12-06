@@ -2,16 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleName</key><string>Сёма у часов</string>
+	<key>CFBundleName</key><string>Sema Desk</string>
 	<key>CFBundleDisplayName</key><string>Сёма</string>
 	<key>CFBundleIdentifier</key><string>org.example.semadesk</string>
-	<key>CFBundleExecutable</key><string>semadesk</string>
+	<key>CFBundleExecutable</key><string>SemaDesk</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<!-- номер подставляет build.sh: выпуск — «1.0.N», сборка руками — «-dev» -->
 	<key>CFBundleShortVersionString</key><string>@ВЕРСИЯ@</string>
 	<key>CFBundleVersion</key><string>@СБОРКА@</string>
 	<key>LSMinimumSystemVersion</key><string>13.0</string>
-	<!-- значок живёт у часов, а не в Dock -->
+	<!-- значок живёт в строке меню, а не в Dock -->
 	<key>LSUIElement</key><true/>
 </dict>
 </plist>
