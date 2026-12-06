@@ -51,6 +51,220 @@ final class Model: ObservableObject {
     }
 }
 
+// LogEntry — запись журнала жителя: раздел и уровень назвал житель.
+struct LogEntry: Identifiable {
+    let id: Int
+    let at: String // «2026-09-07 07:39:04»
+    let section: String
+    let level: String
+    let text: String
+}
+
+// Journal — записи журнала жителя в окне. Житель отдаёт их кусками по
+// смещению в файле: первый раз хвост, дальше только новое.
+final class Journal: ObservableObject {
+    @Published var entries: [LogEntry] = [] // от старых к новым
+    @Published var problem = ""
+    var end: Int64 = -1
+    var nextID = 0
+    var asked: Date?
+    let keep = 20000
+
+    func request() {
+        if let asked, Date().timeIntervalSince(asked) < 5 { return } // ответ ещё в пути
+        asked = Date()
+        say(["вид": "журнал?", "после": end, "сколько": 5000])
+    }
+
+    // stale — ответа нет: старый житель журнал не отдаёт
+    func checkStale() {
+        if let asked, Date().timeIntervalSince(asked) > 5, entries.isEmpty, problem.isEmpty {
+            problem = "Житель машины не отдаёт журнал — он старше этого приложения и обновится сам. Пока журнал открывается файлом."
+        }
+    }
+
+    func take(_ msg: [String: Any]) {
+        asked = nil
+        if let err = msg["ошибка"] as? String, !err.isEmpty {
+            problem = "Журнал не прочитан: \(err)"
+        } else {
+            problem = ""
+        }
+        if (msg["сначала"] as? Bool) == true { entries = [] }
+        let raw = msg["записи"] as? [[String: Any]] ?? []
+        if !raw.isEmpty {
+            var add: [LogEntry] = []
+            add.reserveCapacity(raw.count)
+            for r in raw {
+                add.append(LogEntry(id: nextID, at: r["время"] as? String ?? "",
+                                    section: r["раздел"] as? String ?? "прочее",
+                                    level: r["уровень"] as? String ?? "обычное",
+                                    text: r["текст"] as? String ?? ""))
+                nextID += 1
+            }
+            entries.append(contentsOf: add)
+            if entries.count > keep { entries.removeFirst(entries.count - keep) }
+        }
+        if let n = msg["конец"] as? NSNumber { end = n.int64Value }
+    }
+}
+
+let sectionTitles: [(String, String)] = [
+    ("связь", "Связь"), ("память", "Память"), ("код", "Код"), ("обновления", "Обновления"),
+    ("уведомления", "Уведомления"), ("шлюз", "Шлюз"), ("прочее", "Прочее"),
+]
+
+func sectionTitle(_ s: String) -> String { sectionTitles.first { $0.0 == s }?.1 ?? s }
+
+func levelColor(_ l: String) -> Color {
+    switch l {
+    case "ошибка": return .red
+    case "внимание": return .orange
+    default: return .green
+    }
+}
+
+let dayFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd"
+    return f
+}()
+
+// shortTime — «сегодня 15:17:44», «вчера 15:17», «07.09 07:39»
+func shortTime(_ at: String) -> String {
+    let parts = at.split(separator: " ")
+    guard parts.count == 2 else { return at }
+    let day = String(parts[0]), time = String(parts[1])
+    let today = dayFormat.string(from: Date())
+    let yesterday = dayFormat.string(from: Date().addingTimeInterval(-86400))
+    if day == today { return "сегодня " + time }
+    if day == yesterday { return "вчера " + time.prefix(5) }
+    let d = day.split(separator: "-")
+    return d.count == 3 ? "\(d[2]).\(d[1]) " + time.prefix(5) : at
+}
+
+// JournalFilter — что выбрано в окне журнала. Не @State: в новом SDK это
+// макрос, а swiftc из Command Line Tools плагина макросов SwiftUI не
+// знает — приложение должно собираться и без Xcode.
+final class JournalFilter: ObservableObject {
+    @Published var search = ""
+    @Published var level = "все"
+    @Published var sections: Set<String> = []
+    @Published var selection = Set<LogEntry.ID>()
+}
+
+// JournalView — окно журнала: поиск, уровень, разделы, сводка за сегодня,
+// свежие записи сверху.
+struct JournalView: View {
+    @ObservedObject var journal: Journal
+    @Binding var follow: Bool
+    @ObservedObject var filter: JournalFilter
+    let act: (String) -> Void
+
+    private func matches(_ e: LogEntry, ignoringSection: Bool = false) -> Bool {
+        if filter.level != "все" && e.level != filter.level { return false }
+        if !ignoringSection && !filter.sections.isEmpty && !filter.sections.contains(e.section) { return false }
+        if !filter.search.isEmpty && !e.text.localizedCaseInsensitiveContains(filter.search) { return false }
+        return true
+    }
+
+    var body: some View {
+        let shown = journal.entries.reversed().filter { matches($0) }
+        var counts: [String: Int] = [:]
+        for e in journal.entries where matches(e, ignoringSection: true) { counts[e.section, default: 0] += 1 }
+        let today = dayFormat.string(from: Date())
+        var errors = 0, drops = 0, todayAll = 0
+        for e in journal.entries where e.at.hasPrefix(today) {
+            todayAll += 1
+            if e.level == "ошибка" { errors += 1 }
+            if e.section == "связь" && e.level != "обычное" { drops += 1 }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                TextField("Поиск по записям", text: $filter.search)
+                    .textFieldStyle(.roundedBorder).frame(width: 240)
+                Picker("Уровень", selection: $filter.level) {
+                    Text("Все").tag("все")
+                    Text("Ошибки").tag("ошибка")
+                    Text("Внимание").tag("внимание")
+                    Text("Обычное").tag("обычное")
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 330)
+                Spacer()
+                Toggle("Следить", isOn: $follow).help("Новые записи появляются сами")
+            }
+            HStack(spacing: 6) {
+                ForEach(sectionTitles.filter { counts[$0.0, default: 0] > 0 || filter.sections.contains($0.0) }, id: \.0) { s in
+                    Toggle(isOn: Binding(
+                        get: { filter.sections.contains(s.0) },
+                        set: { on in if on { filter.sections.insert(s.0) } else { filter.sections.remove(s.0) } }
+                    )) {
+                        Text("\(s.1) · \(counts[s.0, default: 0])")
+                    }
+                    .toggleStyle(.button)
+                }
+                if !filter.sections.isEmpty {
+                    Button("Все разделы") { filter.sections = [] }.buttonStyle(.link)
+                }
+                Spacer()
+            }
+            HStack(spacing: 14) {
+                Label("ошибок сегодня: \(errors)", systemImage: "xmark.octagon").foregroundStyle(errors > 0 ? .red : .secondary)
+                Label("обрывов связи: \(drops)", systemImage: "bolt.horizontal").foregroundStyle(drops > 0 ? .orange : .secondary)
+                Text("записей сегодня: \(todayAll)").foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            if !journal.problem.isEmpty {
+                Text(journal.problem).foregroundStyle(.orange).font(.callout)
+            }
+            Table(shown, selection: $filter.selection) {
+                TableColumn("Время") { e in
+                    Text(shortTime(e.at)).monospacedDigit().foregroundStyle(.secondary)
+                }
+                .width(min: 110, ideal: 130, max: 160)
+                TableColumn("Раздел") { e in
+                    HStack(spacing: 6) {
+                        Circle().fill(levelColor(e.level)).frame(width: 7, height: 7)
+                        Text(sectionTitle(e.section))
+                    }
+                }
+                .width(min: 100, ideal: 120, max: 150)
+                TableColumn("Что") { e in
+                    Text(e.text).lineLimit(2).help(e.text)
+                        .foregroundStyle(e.level == "ошибка" ? Color.red : Color.primary)
+                }
+            }
+            .contextMenu(forSelectionType: LogEntry.ID.self) { ids in
+                Button("Скопировать") { copy(ids, from: shown) }
+            }
+            .onCopyCommand {
+                let text = lines(filter.selection, from: shown)
+                return text.isEmpty ? [] : [NSItemProvider(object: text as NSString)]
+            }
+            HStack {
+                Text("Показано \(shown.count) из \(journal.entries.count) · свежие сверху")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Открыть файл журнала") { act("файл журнала") }
+            }
+        }
+        .padding(12)
+        .frame(minWidth: 860, minHeight: 520)
+    }
+
+    private func lines(_ ids: Set<LogEntry.ID>, from shown: [LogEntry]) -> String {
+        shown.filter { ids.contains($0.id) }.reversed()
+            .map { "\($0.at) [\(sectionTitle($0.section))] \($0.text)" }.joined(separator: "\n")
+    }
+
+    private func copy(_ ids: Set<LogEntry.ID>, from shown: [LogEntry]) {
+        let text = lines(ids, from: shown)
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
 // SettingsView — окно настроек: связь, версии, уведомления, журнал.
 // Подключения к Сёме заводятся на экране «Агенты» в самой Сёме, здесь —
 // только видно, что есть, и короткие действия.
@@ -101,7 +315,7 @@ struct SettingsView: View {
             }
             Section("Журнал") {
                 HStack {
-                    Text("Что делал житель машины: связь, хуки, обновления").foregroundStyle(.secondary)
+                    Text("Что делал житель машины: связь, память, код, обновления — с поиском и разделами").foregroundStyle(.secondary)
                     Spacer()
                     Button("Открыть журнал") { act("журнал") }
                 }
@@ -116,7 +330,11 @@ struct SettingsView: View {
 final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let model = Model()
+    let journal = Journal()
     var settings: NSWindow?
+    var journalWindow: NSWindow?
+    var follow = true
+    var timer: Timer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.accessory) // не в Dock
@@ -138,9 +356,10 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
     // Состояние приходит обычной строкой по stdin, как от жителя машины.
     func snapshot(to path: String) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            self.openSettings()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                guard let view = self.settings?.contentView,
+            let journal = ProcessInfo.processInfo.environment["SEMA_MAC_SNAPSHOT_WINDOW"] == "журнал"
+            if journal { self.openJournal() } else { self.openSettings() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                guard let view = (journal ? self.journalWindow : self.settings)?.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
                 view.cacheDisplay(in: view.bounds, to: rep)
                 guard let png = rep.representation(using: .png, properties: [:]),
@@ -182,7 +401,7 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         m.addItem(пункт("Переподключиться", #selector(reconnect)))
         m.addItem(.separator())
         m.addItem(пункт("Настройки…", #selector(openSettings), key: ","))
-        m.addItem(пункт("Открыть журнал", #selector(openLog)))
+        m.addItem(пункт("Журнал…", #selector(openJournal), key: "l"))
         m.addItem(.separator())
         m.addItem(тихо(model.versionsLine))
         let quit = NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -207,7 +426,35 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
     @objc func openSema() { say(["вид": "нажали", "экран": "ask"]) }
     @objc func openNotifications() { say(["вид": "нажали", "экран": "notifications"]) }
     @objc func reconnect() { say(["вид": "пункт", "что": "переподключиться"]) }
-    @objc func openLog() { say(["вид": "пункт", "что": "журнал"]) }
+    @objc func openLog() { openJournal() }
+
+    // ---- окно журнала ----
+
+    @objc func openJournal() {
+        if journalWindow == nil {
+            let follow = Binding(get: { self.follow }, set: { self.follow = $0; if $0 { self.journal.request() } })
+            let view = JournalView(journal: journal, follow: follow, filter: JournalFilter()) { [weak self] what in self?.act(what) }
+            let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+            w.title = "Журнал жителя машины"
+            w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
+            w.isReleasedWhenClosed = false
+            w.setContentSize(NSSize(width: 960, height: 620))
+            w.center()
+            w.setFrameAutosaveName("SemaJournal")
+            journalWindow = w
+        }
+        journal.request()
+        // новое — раз в две секунды, пока окно открыто и включено «Следить»
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                guard let self, self.journalWindow?.isVisible == true else { return }
+                self.journal.checkStale()
+                if self.follow { self.journal.request() }
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        journalWindow?.makeKeyAndOrderFront(nil)
+    }
 
     // ---- окно настроек ----
 
@@ -234,7 +481,8 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         switch what {
         case "открыть": openSema()
         case "переподключиться": reconnect()
-        case "журнал": openLog()
+        case "журнал": openJournal()
+        case "файл журнала": say(["вид": "пункт", "что": "журнал"])
         case "уведомления":
             if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                 NSWorkspace.shared.open(url)
@@ -282,6 +530,8 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             draw()
         case "уведомление":
             show(msg)
+        case "журнал":
+            journal.take(msg)
         default:
             break
         }
