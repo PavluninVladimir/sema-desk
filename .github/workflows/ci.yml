@@ -22,6 +22,22 @@ jobs:
           codesign --verify --strict "$APP"
           plutil -lint "$APP/Contents/Info.plist"
           cd dist && shasum -a 256 -c SHA256SUMS
+      - name: Снимок окна настроек
+        run: |
+          (echo '{"вид":"состояние","связь":true,"с":"15:17","ждут":9,"адрес":"https://sema.example","житель":"1.0.2"}'; sleep 8) \
+            | SEMA_MAC_SNAPSHOT="$PWD/settings.png" "build/SemaMac.app/Contents/MacOS/semadesk" >/dev/null
+          test -s settings.png
+      - name: Снимок окна журнала
+        run: |
+          (echo '{"вид":"журнал","сначала":true,"конец":300,"записи":[{"время":"2026-09-07 10:17:36","раздел":"связь","уровень":"внимание","текст":"связь с Сёмой: EOF (попробую через 1m4s)"},{"время":"2026-09-07 10:18:40","раздел":"связь","уровень":"обычное","текст":"связь с Сёмой установлена: sema.example:8766"},{"время":"2026-09-07 10:19:00","раздел":"память","уровень":"ошибка","текст":"заметка от «Codex» в /repo не дошла: области памяти не выданы"}]}'; sleep 8) \
+            | SEMA_MAC_SNAPSHOT="$PWD/journal.png" SEMA_MAC_SNAPSHOT_WINDOW=журнал "build/SemaMac.app/Contents/MacOS/semadesk" >/dev/null
+          test -s journal.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            settings.png
+            journal.png
 
   secrets:
     runs-on: ubuntu-latest

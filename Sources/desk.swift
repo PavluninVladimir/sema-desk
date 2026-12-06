@@ -1,5 +1,5 @@
 // sema-mac — интерфейс жителя машины (sema-agent) на маке: значок у часов,
-// меню и уведомления Сёмы.
+// меню, окно настроек и уведомления Сёмы.
 //
 // Всё решение принимает житель машины: сюда приходят строки JSON —
 // состояние и уведомления, отсюда уходят нажатия и ответ «показал»
@@ -9,10 +9,12 @@
 
 import AppKit
 import Foundation
+import SwiftUI
 import UserNotifications
 
 // protocolVersion — номер разговора с жителем машины. Меняется только
-// несовместимой правкой: новые виды строк обе стороны пропускают молча.
+// несовместимой правкой: новые виды строк и поля обе стороны пропускают
+// молча.
 let protocolVersion = 1
 
 let out = FileHandle.standardOutput
@@ -26,40 +28,358 @@ func say(_ v: [String: Any]) {
     out.write("\n".data(using: .utf8)!)
 }
 
+let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+
+// Model — что сказал житель машины. Меню и окно настроек рисуются из одного
+// и того же, поэтому никогда не расходятся.
+final class Model: ObservableObject {
+    @Published var link = false
+    @Published var since = ""
+    @Published var err = ""
+    @Published var waiting = 0
+    @Published var address = ""
+    @Published var agent = ""
+    @Published var notifications = "проверяю…"
+
+    var linkLine: String {
+        let когда = since.isEmpty ? "" : " с \(since)"
+        return (link ? "Сёма на связи" : "Связи с Сёмой нет") + когда
+    }
+
+    var versionsLine: String {
+        "Сёма у часов \(appVersion) · житель \(agent.isEmpty ? "—" : agent)"
+    }
+}
+
+// LogEntry — запись журнала жителя: раздел и уровень назвал житель.
+struct LogEntry: Identifiable {
+    let id: Int
+    let at: String // «2026-09-07 07:39:04»
+    let section: String
+    let level: String
+    let text: String
+}
+
+// Journal — записи журнала жителя в окне. Житель отдаёт их кусками по
+// смещению в файле: первый раз хвост, дальше только новое.
+final class Journal: ObservableObject {
+    @Published var entries: [LogEntry] = [] // от старых к новым
+    @Published var problem = ""
+    var end: Int64 = -1
+    var nextID = 0
+    var asked: Date?
+    let keep = 20000
+
+    func request() {
+        if let asked, Date().timeIntervalSince(asked) < 5 { return } // ответ ещё в пути
+        asked = Date()
+        say(["вид": "журнал?", "после": end, "сколько": 5000])
+    }
+
+    // stale — ответа нет: старый житель журнал не отдаёт
+    func checkStale() {
+        if let asked, Date().timeIntervalSince(asked) > 5, entries.isEmpty, problem.isEmpty {
+            problem = "Житель машины не отдаёт журнал — он старше этого приложения и обновится сам. Пока журнал открывается файлом."
+        }
+    }
+
+    func take(_ msg: [String: Any]) {
+        asked = nil
+        if let err = msg["ошибка"] as? String, !err.isEmpty {
+            problem = "Журнал не прочитан: \(err)"
+        } else {
+            problem = ""
+        }
+        if (msg["сначала"] as? Bool) == true { entries = [] }
+        let raw = msg["записи"] as? [[String: Any]] ?? []
+        if !raw.isEmpty {
+            var add: [LogEntry] = []
+            add.reserveCapacity(raw.count)
+            for r in raw {
+                add.append(LogEntry(id: nextID, at: r["время"] as? String ?? "",
+                                    section: r["раздел"] as? String ?? "прочее",
+                                    level: r["уровень"] as? String ?? "обычное",
+                                    text: r["текст"] as? String ?? ""))
+                nextID += 1
+            }
+            entries.append(contentsOf: add)
+            if entries.count > keep { entries.removeFirst(entries.count - keep) }
+        }
+        if let n = msg["конец"] as? NSNumber { end = n.int64Value }
+    }
+}
+
+let sectionTitles: [(String, String)] = [
+    ("связь", "Связь"), ("память", "Память"), ("код", "Код"), ("обновления", "Обновления"),
+    ("уведомления", "Уведомления"), ("шлюз", "Шлюз"), ("прочее", "Прочее"),
+]
+
+func sectionTitle(_ s: String) -> String { sectionTitles.first { $0.0 == s }?.1 ?? s }
+
+func levelColor(_ l: String) -> Color {
+    switch l {
+    case "ошибка": return .red
+    case "внимание": return .orange
+    default: return .green
+    }
+}
+
+let dayFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd"
+    return f
+}()
+
+// shortTime — «сегодня 15:17:44», «вчера 15:17», «07.09 07:39»
+func shortTime(_ at: String) -> String {
+    let parts = at.split(separator: " ")
+    guard parts.count == 2 else { return at }
+    let day = String(parts[0]), time = String(parts[1])
+    let today = dayFormat.string(from: Date())
+    let yesterday = dayFormat.string(from: Date().addingTimeInterval(-86400))
+    if day == today { return "сегодня " + time }
+    if day == yesterday { return "вчера " + time.prefix(5) }
+    let d = day.split(separator: "-")
+    return d.count == 3 ? "\(d[2]).\(d[1]) " + time.prefix(5) : at
+}
+
+// JournalFilter — что выбрано в окне журнала. Не @State: в новом SDK это
+// макрос, а swiftc из Command Line Tools плагина макросов SwiftUI не
+// знает — приложение должно собираться и без Xcode.
+final class JournalFilter: ObservableObject {
+    @Published var search = ""
+    @Published var level = "все"
+    @Published var sections: Set<String> = []
+    @Published var selection = Set<LogEntry.ID>()
+}
+
+// JournalView — окно журнала: поиск, уровень, разделы, сводка за сегодня,
+// свежие записи сверху.
+struct JournalView: View {
+    @ObservedObject var journal: Journal
+    @Binding var follow: Bool
+    @ObservedObject var filter: JournalFilter
+    let act: (String) -> Void
+
+    private func matches(_ e: LogEntry, ignoringSection: Bool = false) -> Bool {
+        if filter.level != "все" && e.level != filter.level { return false }
+        if !ignoringSection && !filter.sections.isEmpty && !filter.sections.contains(e.section) { return false }
+        if !filter.search.isEmpty && !e.text.localizedCaseInsensitiveContains(filter.search) { return false }
+        return true
+    }
+
+    var body: some View {
+        let shown = journal.entries.reversed().filter { matches($0) }
+        var counts: [String: Int] = [:]
+        for e in journal.entries where matches(e, ignoringSection: true) { counts[e.section, default: 0] += 1 }
+        let today = dayFormat.string(from: Date())
+        var errors = 0, drops = 0, todayAll = 0
+        for e in journal.entries where e.at.hasPrefix(today) {
+            todayAll += 1
+            if e.level == "ошибка" { errors += 1 }
+            if e.section == "связь" && e.level != "обычное" { drops += 1 }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                TextField("Поиск по записям", text: $filter.search)
+                    .textFieldStyle(.roundedBorder).frame(width: 240)
+                Picker("Уровень", selection: $filter.level) {
+                    Text("Все").tag("все")
+                    Text("Ошибки").tag("ошибка")
+                    Text("Внимание").tag("внимание")
+                    Text("Обычное").tag("обычное")
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 330)
+                Spacer()
+                Toggle("Следить", isOn: $follow).help("Новые записи появляются сами")
+            }
+            HStack(spacing: 6) {
+                ForEach(sectionTitles.filter { counts[$0.0, default: 0] > 0 || filter.sections.contains($0.0) }, id: \.0) { s in
+                    Toggle(isOn: Binding(
+                        get: { filter.sections.contains(s.0) },
+                        set: { on in if on { filter.sections.insert(s.0) } else { filter.sections.remove(s.0) } }
+                    )) {
+                        Text("\(s.1) · \(counts[s.0, default: 0])")
+                    }
+                    .toggleStyle(.button)
+                }
+                if !filter.sections.isEmpty {
+                    Button("Все разделы") { filter.sections = [] }.buttonStyle(.link)
+                }
+                Spacer()
+            }
+            HStack(spacing: 14) {
+                Label("ошибок сегодня: \(errors)", systemImage: "xmark.octagon").foregroundStyle(errors > 0 ? .red : .secondary)
+                Label("обрывов связи: \(drops)", systemImage: "bolt.horizontal").foregroundStyle(drops > 0 ? .orange : .secondary)
+                Text("записей сегодня: \(todayAll)").foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            if !journal.problem.isEmpty {
+                Text(journal.problem).foregroundStyle(.orange).font(.callout)
+            }
+            Table(shown, selection: $filter.selection) {
+                TableColumn("Время") { e in
+                    Text(shortTime(e.at)).monospacedDigit().foregroundStyle(.secondary)
+                }
+                .width(min: 110, ideal: 130, max: 160)
+                TableColumn("Раздел") { e in
+                    HStack(spacing: 6) {
+                        Circle().fill(levelColor(e.level)).frame(width: 7, height: 7)
+                        Text(sectionTitle(e.section))
+                    }
+                }
+                .width(min: 100, ideal: 120, max: 150)
+                TableColumn("Что") { e in
+                    Text(e.text).lineLimit(2).help(e.text)
+                        .foregroundStyle(e.level == "ошибка" ? Color.red : Color.primary)
+                }
+            }
+            .contextMenu(forSelectionType: LogEntry.ID.self) { ids in
+                Button("Скопировать") { copy(ids, from: shown) }
+            }
+            .onCopyCommand {
+                let text = lines(filter.selection, from: shown)
+                return text.isEmpty ? [] : [NSItemProvider(object: text as NSString)]
+            }
+            HStack {
+                Text("Показано \(shown.count) из \(journal.entries.count) · свежие сверху")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Открыть файл журнала") { act("файл журнала") }
+            }
+        }
+        .padding(12)
+        .frame(minWidth: 860, minHeight: 520)
+    }
+
+    private func lines(_ ids: Set<LogEntry.ID>, from shown: [LogEntry]) -> String {
+        shown.filter { ids.contains($0.id) }.reversed()
+            .map { "\($0.at) [\(sectionTitle($0.section))] \($0.text)" }.joined(separator: "\n")
+    }
+
+    private func copy(_ ids: Set<LogEntry.ID>, from shown: [LogEntry]) {
+        let text = lines(ids, from: shown)
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+// SettingsView — окно настроек: связь, версии, уведомления, журнал.
+// Подключения к Сёме заводятся на экране «Агенты» в самой Сёме, здесь —
+// только видно, что есть, и короткие действия.
+struct SettingsView: View {
+    @ObservedObject var model: Model
+    let act: (String) -> Void
+
+    var body: some View {
+        Form {
+            Section("Сёма") {
+                LabeledContent("Связь") {
+                    HStack(spacing: 6) {
+                        Circle().fill(model.link ? Color.green : Color.red).frame(width: 8, height: 8)
+                        Text(model.link ? "на связи" + (model.since.isEmpty ? "" : " с \(model.since)") : "нет связи")
+                    }
+                }
+                if !model.err.isEmpty {
+                    LabeledContent("Почему") {
+                        Text(model.err).foregroundStyle(.secondary).textSelection(.enabled)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                LabeledContent("Адрес") {
+                    Text(model.address.isEmpty ? "—" : model.address).textSelection(.enabled)
+                }
+                LabeledContent("Ждут вас") { Text("\(model.waiting)") }
+                HStack {
+                    Spacer()
+                    Button("Переподключиться") { act("переподключиться") }
+                    Button("Открыть Сёму") { act("открыть") }.keyboardShortcut(.defaultAction)
+                }
+            }
+            Section {
+                LabeledContent("Сёма у часов", value: appVersion)
+                LabeledContent("Житель машины", value: model.agent.isEmpty ? "—" : model.agent)
+            } header: {
+                Text("Версии")
+            } footer: {
+                Text("Обновляются сами из выпусков на GitHub: приложение — без вопросов, житель — как выбрано на его экране в Сёме («по кнопке» или «сам»).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Уведомления") {
+                LabeledContent("Центр уведомлений", value: model.notifications)
+                HStack {
+                    Spacer()
+                    Button("Настройки уведомлений macOS…") { act("уведомления") }
+                }
+            }
+            Section("Журнал") {
+                HStack {
+                    Text("Что делал житель машины: связь, память, код, обновления — с поиском и разделами").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Открыть журнал") { act("журнал") }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    var link = false
-    var since = ""
-    var err = ""
-    var waiting = 0
-    var address = ""
-    var allowed = false
+    let model = Model()
+    let journal = Journal()
+    var settings: NSWindow?
+    var journalWindow: NSWindow?
+    var follow = true
+    var timer: Timer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.accessory) // не в Dock
         UNUserNotificationCenter.current().delegate = self
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
-            DispatchQueue.main.async { self.allowed = ok }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+            self.checkNotifications()
         }
         draw()
         // первым делом — кто мы: житель машины пишет версию в журнал и по
         // номеру протокола решает, понимаем ли мы друг друга
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        say(["вид": "привет", "версия": version, "протокол": protocolVersion])
+        say(["вид": "привет", "версия": appVersion, "протокол": protocolVersion])
         listen()
+        if let path = ProcessInfo.processInfo.environment["SEMA_MAC_SNAPSHOT"], !path.isEmpty {
+            snapshot(to: path)
+        }
+    }
+
+    // snapshot — проверка без рук: окно настроек картинкой в файл и выход.
+    // Состояние приходит обычной строкой по stdin, как от жителя машины.
+    func snapshot(to path: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            let journal = ProcessInfo.processInfo.environment["SEMA_MAC_SNAPSHOT_WINDOW"] == "журнал"
+            if journal { self.openJournal() } else { self.openSettings() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                guard let view = (journal ? self.journalWindow : self.settings)?.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]),
+                      (try? png.write(to: URL(fileURLWithPath: path))) != nil else { exit(1) }
+                exit(0)
+            }
+        }
     }
 
     // ---- значок и меню ----
 
     func draw() {
         guard let button = item.button else { return }
-        let name = link ? "bubble.left.and.text.bubble.right" : "bubble.left.and.exclamationmark.bubble.right"
-        let подпись = link ? "Сёма на связи" : "Связи с Сёмой нет"
+        let name = model.link ? "bubble.left.and.text.bubble.right" : "bubble.left.and.exclamationmark.bubble.right"
+        let подпись = model.link ? "Сёма на связи" : "Связи с Сёмой нет"
         button.image = NSImage(systemSymbolName: name, accessibilityDescription: подпись)
         button.image?.isTemplate = true
         // сколько ждёт — прямо у часов: число, когда есть что читать, и
         // точка, когда всё разобрано. Так значок отвечает, не открывая меню
-        button.title = waiting > 0 ? " \(waiting)" : " •"
+        button.title = model.waiting > 0 ? " \(model.waiting)" : " •"
         button.toolTip = подпись
         item.menu = menu()
     }
@@ -68,30 +388,33 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         let m = NSMenu()
         // одна строка про связь, а не две: «на связи с 14:36» — это и есть
         // ответ на вопрос, ради которого открывают меню
-        let когда = since.isEmpty ? "" : " с \(since)"
-        m.addItem(тихо((link ? "Сёма на связи" : "Связи нет") + когда))
-        if !err.isEmpty {
-            m.addItem(тихо(err))
+        m.addItem(тихо(model.linkLine))
+        if !model.err.isEmpty {
+            m.addItem(тихо(model.err))
         }
         m.addItem(.separator())
-        if waiting > 0 {
-            m.addItem(тихо("Ждут вас: \(waiting)"))
+        if model.waiting > 0 {
+            // число ведёт туда, где эти записи: на «Уведомления»
+            m.addItem(пункт("Ждут вас: \(model.waiting)", #selector(openNotifications)))
         }
-        let open = NSMenuItem(title: "Открыть Сёму", action: #selector(openSema), keyEquivalent: "o")
-        open.target = self
-        m.addItem(open)
-        let again = NSMenuItem(title: "Переподключиться", action: #selector(reconnect), keyEquivalent: "")
-        again.target = self
-        m.addItem(again)
-        let log = NSMenuItem(title: "Открыть журнал", action: #selector(openLog), keyEquivalent: "")
-        log.target = self
-        m.addItem(log)
+        m.addItem(пункт("Открыть Сёму", #selector(openSema), key: "o"))
+        m.addItem(пункт("Переподключиться", #selector(reconnect)))
         m.addItem(.separator())
+        m.addItem(пункт("Настройки…", #selector(openSettings), key: ","))
+        m.addItem(пункт("Журнал…", #selector(openJournal), key: "l"))
+        m.addItem(.separator())
+        m.addItem(тихо(model.versionsLine))
         let quit = NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp // без цели пункт рисуется с чужим значком
         quit.image = nil
         m.addItem(quit)
         return m
+    }
+
+    func пункт(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        i.target = self
+        return i
     }
 
     func тихо(_ text: String) -> NSMenuItem {
@@ -100,9 +423,87 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         return i
     }
 
-    @objc func openSema() { say(["вид": "нажали", "экран": "notifications"]) }
+    @objc func openSema() { say(["вид": "нажали", "экран": "ask"]) }
+    @objc func openNotifications() { say(["вид": "нажали", "экран": "notifications"]) }
     @objc func reconnect() { say(["вид": "пункт", "что": "переподключиться"]) }
-    @objc func openLog() { say(["вид": "пункт", "что": "журнал"]) }
+    @objc func openLog() { openJournal() }
+
+    // ---- окно журнала ----
+
+    @objc func openJournal() {
+        if journalWindow == nil {
+            let follow = Binding(get: { self.follow }, set: { self.follow = $0; if $0 { self.journal.request() } })
+            let view = JournalView(journal: journal, follow: follow, filter: JournalFilter()) { [weak self] what in self?.act(what) }
+            let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+            w.title = "Журнал жителя машины"
+            w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
+            w.isReleasedWhenClosed = false
+            w.setContentSize(NSSize(width: 960, height: 620))
+            w.center()
+            w.setFrameAutosaveName("SemaJournal")
+            journalWindow = w
+        }
+        journal.request()
+        // новое — раз в две секунды, пока окно открыто и включено «Следить»
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                guard let self, self.journalWindow?.isVisible == true else { return }
+                self.journal.checkStale()
+                if self.follow { self.journal.request() }
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        journalWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    // ---- окно настроек ----
+
+    @objc func openSettings() {
+        checkNotifications()
+        if settings == nil {
+            let view = SettingsView(model: model) { [weak self] what in self?.act(what) }
+            let host = NSHostingController(rootView: view)
+            host.sizingOptions = .preferredContentSize
+            let w = NSWindow(contentViewController: host)
+            w.title = "Сёма у часов"
+            w.styleMask = [.titled, .closable]
+            w.isReleasedWhenClosed = false
+            w.center()
+            settings = w
+        }
+        // приложение живёт без Dock: окно не выйдет вперёд, пока не
+        // попросить систему сделать приложение активным
+        NSApp.activate(ignoringOtherApps: true)
+        settings?.makeKeyAndOrderFront(nil)
+    }
+
+    func act(_ what: String) {
+        switch what {
+        case "открыть": openSema()
+        case "переподключиться": reconnect()
+        case "журнал": openJournal()
+        case "файл журнала": say(["вид": "пункт", "что": "журнал"])
+        case "уведомления":
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            }
+        default: break
+        }
+    }
+
+    func checkNotifications() {
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            let text: String
+            switch s.authorizationStatus {
+            case .authorized: text = "разрешены"
+            case .provisional: text = "тихо, без баннеров"
+            case .denied: text = "запрещены — включите в настройках macOS"
+            case .notDetermined: text = "ещё не спрашивали"
+            default: text = "неизвестно"
+            }
+            DispatchQueue.main.async { self.model.notifications = text }
+        }
+    }
 
     // ---- разговор с жителем машины ----
 
@@ -120,14 +521,17 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
     func take(_ msg: [String: Any]) {
         switch msg["вид"] as? String {
         case "состояние":
-            link = msg["связь"] as? Bool ?? false
-            since = msg["с"] as? String ?? since
-            err = msg["ошибка"] as? String ?? ""
-            waiting = msg["ждут"] as? Int ?? 0
-            address = msg["адрес"] as? String ?? address
+            model.link = msg["связь"] as? Bool ?? false
+            model.since = msg["с"] as? String ?? model.since
+            model.err = msg["ошибка"] as? String ?? ""
+            model.waiting = msg["ждут"] as? Int ?? 0
+            model.address = msg["адрес"] as? String ?? model.address
+            model.agent = msg["житель"] as? String ?? model.agent
             draw()
         case "уведомление":
             show(msg)
+        case "журнал":
+            journal.take(msg)
         default:
             break
         }
