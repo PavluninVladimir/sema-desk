@@ -24,7 +24,7 @@ jobs:
           cd dist && shasum -a 256 -c SHA256SUMS
       - name: Снимок окна настроек
         run: |
-          (echo '{"вид":"состояние","связь":true,"с":"15:17","ждут":9,"адрес":"https://sema.example","агент":"1.0.2"}'; sleep 8) \
+          (echo '{"вид":"состояние","связь":true,"с":"15:17","ждут":12,"адрес":"https://sema.example","агент":"1.0.5","сёмы":[{"ключ":"","имя":"sema.example","адрес":"https://sema.example","связь":true,"с":"15:17","ждут":9,"главная":true},{"ключ":"work.example.org","имя":"work.example.org","связь":false,"ждут":3}],"папки":[{"путь":"/Users/me/repo/work","сёма":"work.example.org"}]}'; sleep 8) \
             | SEMA_DESK_SNAPSHOT="$PWD/settings.png" "build/SemaDesk.app/Contents/MacOS/SemaDesk" >/dev/null
           test -s settings.png
       - name: Снимок окна журнала

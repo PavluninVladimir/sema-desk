@@ -50,6 +50,19 @@ final class Model: ObservableObject {
 
     var hasUpdate: Bool { !appNewer.isEmpty || !agentNewer.isEmpty }
 
+    // несколько Сём: агент с 1.0.5 присылает список; без него окно
+    // рисует одну Сёму, как раньше
+    @Published var knowsSemas = false
+    @Published var semas: [SemaRow] = []
+    @Published var folders: [FolderRow] = []
+    // подключение из окна: идёт, ошибка, имя подключённой
+    @Published var adding = false
+    @Published var addErr = ""
+    @Published var addDone = ""
+
+    var extras: [SemaRow] { semas.filter { !$0.main } }
+    var noSema: Bool { knowsSemas && semas.isEmpty }
+
     var linkLine: String {
         let когда = since.isEmpty ? "" : " с \(since)"
         return (link ? "Сёма на связи" : "Связи с Сёмой нет") + когда
@@ -57,6 +70,63 @@ final class Model: ObservableObject {
 
     var versionsLine: String {
         "Приложение \(appVersion) · агент \(agent.isEmpty ? "—" : agent)"
+    }
+}
+
+// SemaRow — одна Сёма в окне: агент держит провод к каждой.
+struct SemaRow: Identifiable {
+    let id: String // ключ; "" — главная
+    var name = ""
+    var address = ""
+    var link = false
+    var since = ""
+    var err = ""
+    var waiting = 0
+    var main = false
+    var agentName = ""
+
+    var linkLine: String {
+        link ? "на связи" + (since.isEmpty ? "" : " с \(since)") : "нет связи"
+    }
+
+    init(_ r: [String: Any]) {
+        id = r["ключ"] as? String ?? ""
+        name = r["имя"] as? String ?? id
+        address = r["адрес"] as? String ?? ""
+        link = r["связь"] as? Bool ?? false
+        since = r["с"] as? String ?? ""
+        err = r["ошибка"] as? String ?? ""
+        waiting = r["ждут"] as? Int ?? 0
+        main = r["главная"] as? Bool ?? id.isEmpty
+        agentName = r["агент_имя"] as? String ?? ""
+    }
+}
+
+// FolderRow — папка, память которой идёт не в главную Сёму.
+struct FolderRow: Identifiable {
+    let id: String // путь
+    var sema: String
+}
+
+// AddForm — поля «Добавить Сёму». Объектом, а не @State: плагина
+// макросов SwiftUI в Command Line Tools нет.
+final class AddForm: ObservableObject {
+    @Published var open = false
+    @Published var address = ""
+    @Published var code = ""
+    @Published var link = ""
+    @Published var more = false
+
+    var ready: Bool {
+        !address.trimmingCharacters(in: .whitespaces).isEmpty && !code.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    func clear() {
+        open = false
+        address = ""
+        code = ""
+        link = ""
+        more = false
     }
 }
 
@@ -316,77 +386,152 @@ struct JournalView: View {
 // SettingsView — окно настроек: связь, версии, уведомления, журнал.
 // Подключения к Сёме заводятся на экране «Агенты» в самой Сёме, здесь —
 // только видно, что есть, и короткие действия.
-struct SettingsView: View {
+// SemasSection — подключённые Сёмы, «Добавить Сёму…» и первое
+// подключение, когда Сём ещё нет.
+struct SemasSection: View {
+    @ObservedObject var model: Model
+    @ObservedObject var form: AddForm
+    let act: (String) -> Void
+
+    var body: some View {
+        Section {
+            if model.semas.isEmpty {
+                Text("Агент ещё не подключён ни к одной Сёме. В Сёме откройте «Настройки → Агенты → Пригласить», скопируйте код и вставьте его сюда вместе с адресом Сёмы.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(model.semas) { s in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle().fill(s.link ? Color.green : Color.red).frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(s.name).fontWeight(.medium)
+                            if s.main && model.semas.count > 1 {
+                                Text("главная").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                            }
+                        }
+                        Text(s.address.isEmpty ? s.linkLine : s.address + " · " + s.linkLine)
+                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        if !s.err.isEmpty && !s.link {
+                            Text(s.err).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    Spacer()
+                    if s.waiting > 0 {
+                        Button("Ждут: \(s.waiting)") { act("ждут:" + s.id) }.buttonStyle(.link)
+                    }
+                    Button("Открыть") { act("открыть:" + s.id) }
+                    Menu {
+                        Button("Переподключиться") { act("переподключиться:" + s.id) }
+                        if !s.agentName.isEmpty {
+                            Button("Агент в этой Сёме…") { act("агент:" + s.id) }
+                        }
+                        if !s.main {
+                            Divider()
+                            Button("Убрать…") { act("убрать:" + s.id) }
+                        }
+                    } label: {
+                        Text("···")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
+            }
+            if form.open || model.semas.isEmpty {
+                TextField("Адрес Сёмы", text: $form.address, prompt: Text(verbatim: "https://sema.example.org"))
+                TextField("Код приглашения", text: $form.code, prompt: Text("из «Агенты → Пригласить»"))
+                DisclosureGroup("Ещё", isExpanded: $form.more) {
+                    TextField("Адрес провода", text: $form.link, prompt: Text("хост:8766 — если не тот же хост"))
+                }
+                if !model.addErr.isEmpty {
+                    Text(model.addErr).foregroundStyle(.red).font(.callout).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    if model.adding {
+                        ProgressView().controlSize(.small)
+                        Text("Подключаю…").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !model.semas.isEmpty {
+                        Button("Отмена") { form.clear(); model.addErr = "" }
+                    }
+                    Button("Подключить") { act("подключить") }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!form.ready || model.adding)
+                }
+            } else {
+                HStack {
+                    if !model.addDone.isEmpty {
+                        Label("Подключена \(model.addDone)", systemImage: "checkmark.circle").foregroundStyle(.green)
+                    }
+                    Spacer()
+                    Button("Добавить Сёму…") { model.addDone = ""; model.addErr = ""; form.open = true }
+                }
+            }
+        } header: {
+            Text(model.semas.count > 1 ? "Сёмы" : "Сёма")
+        }
+    }
+}
+
+// FoldersSection — какой Сёме пишет память папка. Без назначения —
+// главная, поэтому раздел нужен только при второй Сёме.
+struct FoldersSection: View {
     @ObservedObject var model: Model
     let act: (String) -> Void
 
     var body: some View {
+        Section {
+            ForEach(model.folders) { f in
+                HStack {
+                    Text(f.id).lineLimit(1).truncationMode(.middle).help(f.id)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { f.sema },
+                        set: { act("папка:" + f.id + "\u{1F}" + $0) }
+                    )) {
+                        Text("Главная").tag("")
+                        ForEach(model.extras) { s in Text(s.name).tag(s.id) }
+                        if !f.sema.isEmpty && !model.extras.contains(where: { $0.id == f.sema }) {
+                            Text("\(f.sema) — не подключена").tag(f.sema)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Добавить папку…") { act("папка+") }
+            }
+        } header: {
+            Text("Папки")
+        } footer: {
+            Text("Память Claude Code и Codex из этих папок идёт в выбранную Сёму; остальные папки пишут в главную.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var model: Model
+    let form: AddForm
+    let act: (String) -> Void
+
+    var body: some View {
         Form {
-            Section("Сёма") {
-                LabeledContent("Связь") {
-                    HStack(spacing: 6) {
-                        Circle().fill(model.link ? Color.green : Color.red).frame(width: 8, height: 8)
-                        Text(model.link ? "на связи" + (model.since.isEmpty ? "" : " с \(model.since)") : "нет связи")
-                    }
+            if model.knowsSemas {
+                SemasSection(model: model, form: form, act: act)
+                if !model.extras.isEmpty || !model.folders.isEmpty {
+                    FoldersSection(model: model, act: act)
                 }
-                if !model.err.isEmpty {
-                    LabeledContent("Почему") {
-                        Text(model.err).foregroundStyle(.secondary).textSelection(.enabled)
-                            .multilineTextAlignment(.trailing)
-                    }
-                }
-                LabeledContent("Адрес") {
-                    Text(model.address.isEmpty ? "—" : model.address).textSelection(.enabled)
-                }
-                LabeledContent("Ждут вас") { Text("\(model.waiting)") }
-                HStack {
-                    Spacer()
-                    Button("Переподключиться") { act("переподключиться") }
-                    Button("Открыть Сёму") { act("открыть") }.keyboardShortcut(.defaultAction)
-                }
+            } else {
+                legacy
             }
-            Section {
-                LabeledContent("Приложение", value: appVersion)
-                Toggle("Обновлять само", isOn: Binding(
-                    get: { model.appAuto },
-                    set: { on in model.appAuto = on; act(on ? "само:да" : "само:нет") }
-                ))
-                if !model.appNewer.isEmpty {
-                    HStack {
-                        Label("Есть версия \(model.appNewer)", systemImage: "arrow.down.circle")
-                            .foregroundStyle(.orange)
-                        Spacer()
-                        Button("Обновить") { act("обновить приложение") }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-                LabeledContent("Агент", value: model.agent.isEmpty ? "—" : model.agent)
-                if !model.agentNewer.isEmpty {
-                    HStack {
-                        Label("Есть версия \(model.agentNewer)", systemImage: "arrow.down.circle")
-                            .foregroundStyle(.orange)
-                        Spacer()
-                        Button("Обновить") { act("обновить агента") }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-                HStack {
-                    if !model.agentPage.isEmpty {
-                        Button("Как обновлять агента — в Сёме") { act("настроить:" + model.agentPage) }
-                            .buttonStyle(.link)
-                    }
-                    Spacer()
-                    Button("Проверить сейчас") { act("проверить обновления") }
-                }
-                if !model.updateErr.isEmpty {
-                    Text(model.updateErr).foregroundStyle(.red).font(.callout)
-                }
-            } header: {
-                Text("Версии")
-            } footer: {
-                Text("Выпуски берутся с GitHub. Приложение ставится само, пока включено «Обновлять само»; без него — показывает новую версию и ждёт кнопки. Как обновляется агент («по кнопке» или «сам»), выбирают на его экране в Сёме.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            versions
             Section("Уведомления") {
                 LabeledContent("Центр уведомлений", value: model.notifications)
                 HStack {
@@ -403,8 +548,80 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
+        .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // legacy — агент до 1.0.5 знает одну Сёму
+    @ViewBuilder var legacy: some View {
+        Section("Сёма") {
+            LabeledContent("Связь") {
+                HStack(spacing: 6) {
+                    Circle().fill(model.link ? Color.green : Color.red).frame(width: 8, height: 8)
+                    Text(model.link ? "на связи" + (model.since.isEmpty ? "" : " с \(model.since)") : "нет связи")
+                }
+            }
+            if !model.err.isEmpty {
+                LabeledContent("Почему") {
+                    Text(model.err).foregroundStyle(.secondary).textSelection(.enabled)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+            LabeledContent("Адрес") {
+                Text(model.address.isEmpty ? "—" : model.address).textSelection(.enabled)
+            }
+            LabeledContent("Ждут вас") { Text("\(model.waiting)") }
+            HStack {
+                Spacer()
+                Button("Переподключиться") { act("переподключиться") }
+                Button("Открыть Сёму") { act("открыть") }.keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
+    @ViewBuilder var versions: some View {
+        Section {
+            LabeledContent("Приложение", value: appVersion)
+            Toggle("Обновлять само", isOn: Binding(
+                get: { model.appAuto },
+                set: { on in model.appAuto = on; act(on ? "само:да" : "само:нет") }
+            ))
+            if !model.appNewer.isEmpty {
+                HStack {
+                    Label("Есть версия \(model.appNewer)", systemImage: "arrow.down.circle")
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Обновить") { act("обновить приложение") }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            LabeledContent("Агент", value: model.agent.isEmpty ? "—" : model.agent)
+            if !model.agentNewer.isEmpty {
+                HStack {
+                    Label("Есть версия \(model.agentNewer)", systemImage: "arrow.down.circle")
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Обновить") { act("обновить агента") }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            HStack {
+                if !model.agentPage.isEmpty {
+                    Button("Как обновлять агента — в Сёме") { act("настроить:" + model.agentPage) }
+                        .buttonStyle(.link)
+                }
+                Spacer()
+                Button("Проверить сейчас") { act("проверить обновления") }
+            }
+            if !model.updateErr.isEmpty {
+                Text(model.updateErr).foregroundStyle(.red).font(.callout)
+            }
+        } header: {
+            Text("Версии")
+        } footer: {
+            Text("Выпуски берутся с GitHub. Приложение ставится само, пока включено «Обновлять само»; без него — показывает новую версию и ждёт кнопки. Как обновляется агент («по кнопке» или «сам»), выбирают на его экране в Сёме.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -412,6 +629,8 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let model = Model()
     let journal = Journal()
+    let addForm = AddForm()
+    var onboarded = false // окно подключения само открывалось
     var settings: NSWindow?
     var journalWindow: NSWindow?
     var follow = true
@@ -469,9 +688,19 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         let m = NSMenu()
         // одна строка про связь, а не две: «на связи с 14:36» — это и есть
         // ответ на вопрос, ради которого открывают меню
-        m.addItem(тихо(model.linkLine))
-        if !model.err.isEmpty {
-            m.addItem(тихо(model.err))
+        if model.noSema {
+            m.addItem(тихо("Ни одна Сёма не подключена"))
+            m.addItem(пункт("Подключить Сёму…", #selector(openSettings)))
+        } else if model.semas.count > 1 {
+            // у каждой Сёмы своя строка: какая на связи, какая нет
+            for s in model.semas {
+                m.addItem(тихо("\(s.link ? "●" : "○") \(s.name) — \(s.linkLine)"))
+            }
+        } else {
+            m.addItem(тихо(model.linkLine))
+            if !model.err.isEmpty {
+                m.addItem(тихо(model.err))
+            }
         }
         m.addItem(.separator())
         if model.waiting > 0 {
@@ -545,7 +774,7 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
     @objc func openSettings() {
         checkNotifications()
         if settings == nil {
-            let view = SettingsView(model: model) { [weak self] what in self?.act(what) }
+            let view = SettingsView(model: model, form: addForm) { [weak self] what in self?.act(what) }
             let host = NSHostingController(rootView: view)
             host.sizingOptions = .preferredContentSize
             let w = NSWindow(contentViewController: host)
@@ -572,6 +801,14 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         case "обновить приложение", "обновить агента", "проверить обновления":
             model.updateErr = ""
             say(["вид": "пункт", "что": what])
+        case "подключить":
+            model.adding = true
+            model.addErr = ""
+            say(["вид": "добавить сёму", "адрес": addForm.address.trimmingCharacters(in: .whitespaces),
+                 "код": addForm.code.trimmingCharacters(in: .whitespaces),
+                 "провод": addForm.link.trimmingCharacters(in: .whitespaces)])
+        case "папка+":
+            addFolder()
         case "уведомления", "настроить:macos:notifications":
             if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                 NSWorkspace.shared.open(url)
@@ -581,8 +818,57 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             // агент, он знает адрес Сёмы
             if what.hasPrefix("настроить:") {
                 say(["вид": "нажали", "экран": String(what.dropFirst("настроить:".count))])
+            } else if let key = after(what, "открыть:") {
+                say(["вид": "нажали", "экран": "ask", "сёма": key])
+            } else if let key = after(what, "ждут:") {
+                say(["вид": "нажали", "экран": "notifications", "сёма": key])
+            } else if let key = after(what, "переподключиться:") {
+                say(["вид": "пункт", "что": "переподключиться", "сёма": key])
+            } else if let key = after(what, "агент:") {
+                let name = model.semas.first { $0.id == key }?.agentName ?? ""
+                say(["вид": "нажали", "экран": "settings:agents@" + name, "сёма": key])
+            } else if let key = after(what, "убрать:") {
+                askRemove(key)
+            } else if let rest = after(what, "папка:") {
+                let parts = rest.split(separator: "\u{1F}", maxSplits: 1, omittingEmptySubsequences: false)
+                if parts.count == 2 {
+                    say(["вид": "папка", "путь": String(parts[0]), "сёма": String(parts[1])])
+                }
             }
         }
+    }
+
+    func after(_ s: String, _ prefix: String) -> String? {
+        s.hasPrefix(prefix) ? String(s.dropFirst(prefix.count)) : nil
+    }
+
+    // askRemove — «Убрать» спрашивает: провод погаснет, а вернуть Сёму
+    // можно только новым кодом или переносом папки обратно.
+    func askRemove(_ key: String) {
+        let a = NSAlert()
+        a.messageText = "Убрать Сёму \(key)?"
+        a.informativeText = "Агент перестанет держать с ней связь, память папок этой Сёмы писаться не будет. Удостоверение не стирается — оно уедет в ~/.sema-agent/semas-removed. Отозвать агента можно на экране «Агенты» в самой Сёме."
+        a.addButton(withTitle: "Убрать")
+        a.addButton(withTitle: "Отмена")
+        a.alertStyle = .warning
+        if a.runModal() == .alertFirstButtonReturn {
+            say(["вид": "убрать сёму", "ключ": key])
+        }
+    }
+
+    // addFolder — выбрать папку и отдать её второй Сёме; поменять Сёму
+    // можно списком в строке папки.
+    func addFolder() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.allowsMultipleSelection = false
+        p.prompt = "Выбрать"
+        p.message = "Папка репозитория, память которой пойдёт не в главную Сёму"
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let url = p.url else { return }
+        let key = model.extras.first?.id ?? ""
+        say(["вид": "папка", "путь": url.path, "сёма": key])
     }
 
     func checkNotifications() {
@@ -629,7 +915,30 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             model.agentNewer = msg["агент_новая"] as? String ?? ""
             model.agentPage = msg["агент_экран"] as? String ?? ""
             model.updateErr = msg["обновление_ошибка"] as? String ?? ""
+            if let rows = msg["сёмы"] as? [[String: Any]] {
+                model.knowsSemas = true
+                model.semas = rows.map(SemaRow.init)
+            }
+            if let rows = msg["папки"] as? [[String: Any]] {
+                model.folders = rows.compactMap { r in
+                    guard let path = r["путь"] as? String else { return nil }
+                    return FolderRow(id: path, sema: r["сёма"] as? String ?? "")
+                }
+            }
+            let add = msg["подключение"] as? [String: Any] ?? [:]
+            model.adding = add["идёт"] as? Bool ?? false
+            model.addErr = add["ошибка"] as? String ?? ""
+            if let done = add["готово"] as? String, !done.isEmpty, done != model.addDone {
+                model.addDone = done
+                addForm.clear()
+            }
             draw()
+            // после установки Сём нет: окно подключения открывается само,
+            // один раз за запуск
+            if model.noSema && !onboarded {
+                onboarded = true
+                openSettings()
+            }
         case "уведомление":
             show(msg)
         case "журнал":
@@ -641,12 +950,18 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
 
     func show(_ msg: [String: Any]) {
         let id = msg["id"] as? Int ?? 0
+        let sema = msg["сёма"] as? String ?? ""
         let content = UNMutableNotificationContent()
         content.title = msg["заголовок"] as? String ?? "Сёма"
         content.body = msg["текст"] as? String ?? ""
-        content.userInfo = ["экран": msg["экран"] as? String ?? "notifications"]
+        content.userInfo = ["экран": msg["экран"] as? String ?? "notifications", "сёма": sema]
         if (msg["уровень"] as? String) == "alert" { content.sound = .default }
-        let req = UNNotificationRequest(identifier: "sema-\(id)", content: content, trigger: nil)
+        // имя уведомления — Сёма и номер записи у неё: «id» агент
+        // нумерует заново после перезапуска, и одинаковое имя заменило бы
+        // прежнее уведомление в Центре уведомлений
+        let record = msg["запись"] as? Int ?? id
+        let name = sema.isEmpty ? "sema-\(record)" : "sema-\(sema)-\(record)"
+        let req = UNNotificationRequest(identifier: name, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req) { error in
             if let error {
                 say(["вид": "показал", "id": id, "ок": false, "почему": error.localizedDescription])
@@ -658,8 +973,9 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        let screen = response.notification.request.content.userInfo["экран"] as? String ?? "notifications"
-        say(["вид": "нажали", "экран": screen])
+        let info = response.notification.request.content.userInfo
+        let screen = info["экран"] as? String ?? "notifications"
+        say(["вид": "нажали", "экран": screen, "сёма": info["сёма"] as? String ?? ""])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
