@@ -47,6 +47,11 @@ final class Model: ObservableObject {
     @Published var agentNewer = ""
     @Published var agentPage = ""
     @Published var updateErr = ""
+    // что идёт прямо сейчас («Ставлю агента 1.0.10: 3,1 из 12 МБ») и чем
+    // кончилось без ошибки («Обновлений нет · 20:45»); у агента до 1.0.11
+    // этих полей нет, и окно молчит, как раньше
+    @Published var updating = ""
+    @Published var updateNote = ""
 
     var hasUpdate: Bool { !appNewer.isEmpty || !agentNewer.isEmpty }
 
@@ -598,8 +603,9 @@ struct SettingsView: View {
                     Label("Есть версия \(model.appNewer)", systemImage: "arrow.down.circle")
                         .foregroundStyle(.orange)
                     Spacer()
-                    Button("Обновить") { act("обновить приложение") }
+                    Button(model.updateErr.isEmpty ? "Обновить" : "Ещё раз") { act("обновить приложение") }
                         .buttonStyle(.borderedProminent)
+                        .disabled(!model.updating.isEmpty)
                 }
             }
             LabeledContent("Агент", value: model.agent.isEmpty ? "—" : model.agent)
@@ -608,8 +614,9 @@ struct SettingsView: View {
                     Label("Есть версия \(model.agentNewer)", systemImage: "arrow.down.circle")
                         .foregroundStyle(.orange)
                     Spacer()
-                    Button("Обновить") { act("обновить агента") }
+                    Button(model.updateErr.isEmpty ? "Обновить" : "Ещё раз") { act("обновить агента") }
                         .buttonStyle(.borderedProminent)
+                        .disabled(!model.updating.isEmpty)
                 }
             }
             HStack {
@@ -619,9 +626,20 @@ struct SettingsView: View {
                 }
                 Spacer()
                 Button("Проверить сейчас") { act("проверить обновления") }
+                    .disabled(!model.updating.isEmpty)
+            }
+            // нажатие всегда видно: ход, итог или ошибка — молчание после
+            // кнопки выглядит как сломанная кнопка
+            if !model.updating.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(model.updating).foregroundStyle(.secondary).font(.callout)
+                }
             }
             if !model.updateErr.isEmpty {
-                Text(model.updateErr).foregroundStyle(.red).font(.callout)
+                Text(model.updateErr).foregroundStyle(.red).font(.callout).textSelection(.enabled)
+            } else if !model.updateNote.isEmpty && model.updating.isEmpty {
+                Text(model.updateNote).foregroundStyle(.secondary).font(.callout)
             }
         } header: {
             Text("Версии")
@@ -807,6 +825,7 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             say(["вид": "настройка", "приложение_само": what == "само:да"])
         case "обновить приложение", "обновить агента", "проверить обновления":
             model.updateErr = ""
+            model.updateNote = ""
             say(["вид": "пункт", "что": what])
         case "подключить":
             model.adding = true
@@ -922,6 +941,8 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             model.agentNewer = msg["агент_новая"] as? String ?? ""
             model.agentPage = msg["агент_экран"] as? String ?? ""
             model.updateErr = msg["обновление_ошибка"] as? String ?? ""
+            model.updating = msg["обновление_идёт"] as? String ?? ""
+            model.updateNote = msg["обновление_итог"] as? String ?? ""
             if let rows = msg["сёмы"] as? [[String: Any]] {
                 model.knowsSemas = true
                 model.semas = rows.map(SemaRow.init)
