@@ -40,6 +40,15 @@ final class Model: ObservableObject {
     @Published var address = ""
     @Published var agent = ""
     @Published var notifications = "проверяю…"
+    // обновления: «Обновлять само» у приложения (живёт у агента), новые
+    // версии, которые ждут кнопки, экран агента в Сёме и итог попытки
+    @Published var appAuto = true
+    @Published var appNewer = ""
+    @Published var agentNewer = ""
+    @Published var agentPage = ""
+    @Published var updateErr = ""
+
+    var hasUpdate: Bool { !appNewer.isEmpty || !agentNewer.isEmpty }
 
     var linkLine: String {
         let когда = since.isEmpty ? "" : " с \(since)"
@@ -338,11 +347,44 @@ struct SettingsView: View {
             }
             Section {
                 LabeledContent("Приложение", value: appVersion)
+                Toggle("Обновлять само", isOn: Binding(
+                    get: { model.appAuto },
+                    set: { on in model.appAuto = on; act(on ? "само:да" : "само:нет") }
+                ))
+                if !model.appNewer.isEmpty {
+                    HStack {
+                        Label("Есть версия \(model.appNewer)", systemImage: "arrow.down.circle")
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("Обновить") { act("обновить приложение") }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
                 LabeledContent("Агент", value: model.agent.isEmpty ? "—" : model.agent)
+                if !model.agentNewer.isEmpty {
+                    HStack {
+                        Label("Есть версия \(model.agentNewer)", systemImage: "arrow.down.circle")
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("Обновить") { act("обновить агента") }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                HStack {
+                    if !model.agentPage.isEmpty {
+                        Button("Как обновлять агента — в Сёме") { act("настроить:" + model.agentPage) }
+                            .buttonStyle(.link)
+                    }
+                    Spacer()
+                    Button("Проверить сейчас") { act("проверить обновления") }
+                }
+                if !model.updateErr.isEmpty {
+                    Text(model.updateErr).foregroundStyle(.red).font(.callout)
+                }
             } header: {
                 Text("Версии")
             } footer: {
-                Text("Обновляются сами из выпусков на GitHub: приложение — без вопросов, агент — как выбрано на его экране в Сёме («по кнопке» или «сам»).")
+                Text("Выпуски берутся с GitHub. Приложение ставится само, пока включено «Обновлять само»; без него — показывает новую версию и ждёт кнопки. Как обновляется агент («по кнопке» или «сам»), выбирают на его экране в Сёме.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Уведомления") {
@@ -443,6 +485,9 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         m.addItem(пункт("Журнал…", #selector(openJournal), key: "l"))
         m.addItem(.separator())
         m.addItem(тихо(model.versionsLine))
+        if model.hasUpdate {
+            m.addItem(пункт("Есть обновление…", #selector(openSettings)))
+        }
         let quit = NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp // без цели пункт рисуется с чужим значком
         quit.image = nil
@@ -522,6 +567,11 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         case "переподключиться": reconnect()
         case "журнал": openJournal()
         case "файл журнала": say(["вид": "пункт", "что": "журнал"])
+        case "само:да", "само:нет":
+            say(["вид": "настройка", "приложение_само": what == "само:да"])
+        case "обновить приложение", "обновить агента", "проверить обновления":
+            model.updateErr = ""
+            say(["вид": "пункт", "что": what])
         case "уведомления", "настроить:macos:notifications":
             if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                 NSWorkspace.shared.open(url)
@@ -572,6 +622,13 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             model.address = msg["адрес"] as? String ?? model.address
             // агент до 1.0.5 называл поле «житель»
             model.agent = (msg["агент"] ?? msg["житель"]) as? String ?? model.agent
+            // агент до 1.0.5 настройки обновления не знает: приложение у него
+            // обновляется само всегда
+            model.appAuto = msg["приложение_само"] as? Bool ?? true
+            model.appNewer = msg["приложение_новая"] as? String ?? ""
+            model.agentNewer = msg["агент_новая"] as? String ?? ""
+            model.agentPage = msg["агент_экран"] as? String ?? ""
+            model.updateErr = msg["обновление_ошибка"] as? String ?? ""
             draw()
         case "уведомление":
             show(msg)
