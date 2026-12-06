@@ -22,6 +22,15 @@ jobs:
           codesign --verify --strict "$APP"
           plutil -lint "$APP/Contents/Info.plist"
           cd dist && shasum -a 256 -c SHA256SUMS
+      - name: Снимок окна настроек
+        run: |
+          (echo '{"вид":"состояние","связь":true,"с":"15:17","ждут":9,"адрес":"https://sema.example","житель":"1.0.2"}'; sleep 8) \
+            | SEMA_MAC_SNAPSHOT="$PWD/settings.png" "build/SemaMac.app/Contents/MacOS/semadesk" >/dev/null
+          test -s settings.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: settings-window
+          path: settings.png
 
   secrets:
     runs-on: ubuntu-latest
