@@ -327,7 +327,14 @@ struct JournalView: View {
                 }
                 .font(.callout)
             }
-            Table(shown, selection: $filter.selection) {
+            // Выбор строки пишется после обработчика таблицы, а не в нём:
+            // запись в модель тут же перерисовывает эту таблицу изнутри её
+            // делегата, и macOS предупреждает «reentrant operation in its
+            // NSTableView delegate» — и обещает со временем сделать это падением.
+            Table(shown, selection: Binding(
+                get: { filter.selection },
+                set: { ids in DispatchQueue.main.async { filter.selection = ids } }
+            )) {
                 TableColumn("Время") { e in
                     Text(shortTime(e.at)).monospacedDigit().foregroundStyle(.secondary)
                 }
