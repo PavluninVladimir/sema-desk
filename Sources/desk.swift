@@ -39,6 +39,9 @@ final class Model: ObservableObject {
     @Published var waiting = 0
     @Published var address = ""
     @Published var agent = ""
+    // версия главной Сёмы — «Служба» в строке версий; агент и
+    // Сёма до 9 декабря 2026 её не присылают
+    @Published var sema = ""
     @Published var notifications = "проверяю…"
     // обновления: «Обновлять само» у приложения (живёт у агента), новые
     // версии, которые ждут кнопки, экран агента в Сёме и итог попытки
@@ -73,8 +76,11 @@ final class Model: ObservableObject {
         return (link ? "Сёма на связи" : "Связи с Сёмой нет") + когда
     }
 
+    // versionsLine — три части системы одной строкой, подписи с заглавной
+    // (решение владельца 9 декабря 2026): UI — это приложение, Служба —
+    // Сёма на сервере, Агент — сервис агента на этом маке
     var versionsLine: String {
-        "Приложение \(appVersion) · агент \(agent.isEmpty ? "—" : agent)"
+        "UI \(appVersion) · Служба \(sema.isEmpty ? "—" : sema) · Агент \(agent.isEmpty ? "—" : agent)"
     }
 }
 
@@ -593,7 +599,7 @@ struct SettingsView: View {
 
     @ViewBuilder var versions: some View {
         Section {
-            LabeledContent("Приложение", value: appVersion)
+            LabeledContent("UI", value: appVersion)
             Toggle("Обновлять само", isOn: Binding(
                 get: { model.appAuto },
                 set: { on in model.appAuto = on; act(on ? "само:да" : "само:нет") }
@@ -608,6 +614,7 @@ struct SettingsView: View {
                         .disabled(!model.updating.isEmpty)
                 }
             }
+            LabeledContent("Служба", value: model.sema.isEmpty ? "—" : model.sema)
             LabeledContent("Агент", value: model.agent.isEmpty ? "—" : model.agent)
             if !model.agentNewer.isEmpty {
                 HStack {
@@ -644,7 +651,7 @@ struct SettingsView: View {
         } header: {
             Text("Версии")
         } footer: {
-            Text("Выпуски берутся с GitHub. Приложение ставится само, пока включено «Обновлять само»; без него — показывает новую версию и ждёт кнопки. Как обновляется агент («по кнопке» или «сам»), выбирают на его экране в Сёме.")
+            Text("Выпуски берутся с GitHub. UI — это приложение: оно ставится само, пока включено «Обновлять само»; без него — показывает новую версию и ждёт кнопки. Служба — Сёма на сервере, обновляется там сама. Как обновляется агент («по кнопке» или «сам»), выбирают на его экране в Сёме.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -934,6 +941,7 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
             model.address = msg["адрес"] as? String ?? model.address
             // агент до 1.0.5 называл поле «житель»
             model.agent = (msg["агент"] ?? msg["житель"]) as? String ?? model.agent
+            model.sema = msg["сёма_версия"] as? String ?? model.sema
             // агент до 1.0.5 настройки обновления не знает: приложение у него
             // обновляется само всегда
             model.appAuto = msg["приложение_само"] as? Bool ?? true
