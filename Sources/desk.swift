@@ -8,6 +8,7 @@
 // обновляет приложение тоже он.
 
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import UserNotifications
@@ -152,6 +153,9 @@ struct LogEntry: Identifiable {
     // настройкой не исправить
     var fixLabel = ""
     var fixScreen = ""
+    // key — текст в нижнем регистре для поиска: считается один раз при
+    // приёме, а не на каждую букву поиска по всем записям
+    var key = ""
 }
 
 // Journal — записи журнала агента в окне. Агент отдаёт их кусками по
@@ -177,32 +181,150 @@ final class Journal: ObservableObject {
         }
     }
 
+    // take — ответ агента. Окно спрашивает раз в две секунды, и чаще всего
+    // ответ пустой: тогда не публикуется ничего, а записи — одним
+    // присваиванием. Каждая публикация перерисовывает окно, а с двадцатью
+    // тысячами записей перерисовка не бесплатна.
     func take(_ msg: [String: Any]) {
         asked = nil
-        if let err = msg["ошибка"] as? String, !err.isEmpty {
-            problem = "Журнал не прочитан: \(err)"
-        } else {
-            problem = ""
-        }
-        if (msg["сначала"] as? Bool) == true { entries = [] }
+        let err = msg["ошибка"] as? String ?? ""
+        let now = err.isEmpty ? "" : "Журнал не прочитан: \(err)"
+        if problem != now { problem = now }
+        let fresh = (msg["сначала"] as? Bool) == true
         let raw = msg["записи"] as? [[String: Any]] ?? []
-        if !raw.isEmpty {
-            var add: [LogEntry] = []
-            add.reserveCapacity(raw.count)
+        if fresh || !raw.isEmpty {
+            var next = fresh ? [] : entries
+            next.reserveCapacity(next.count + raw.count)
             for r in raw {
                 let fix = r["настроить"] as? [String: Any]
-                add.append(LogEntry(id: nextID, at: r["время"] as? String ?? "",
-                                    section: r["раздел"] as? String ?? "прочее",
-                                    level: r["уровень"] as? String ?? "обычное",
-                                    text: r["текст"] as? String ?? "",
-                                    fixLabel: fix?["подпись"] as? String ?? "",
-                                    fixScreen: fix?["экран"] as? String ?? ""))
+                let text = r["текст"] as? String ?? ""
+                next.append(LogEntry(id: nextID, at: r["время"] as? String ?? "",
+                                     section: r["раздел"] as? String ?? "прочее",
+                                     level: r["уровень"] as? String ?? "обычное",
+                                     text: text,
+                                     fixLabel: fix?["подпись"] as? String ?? "",
+                                     fixScreen: fix?["экран"] as? String ?? "",
+                                     key: text.lowercased()))
                 nextID += 1
             }
-            entries.append(contentsOf: add)
-            if entries.count > keep { entries.removeFirst(entries.count - keep) }
+            if next.count > keep { next.removeFirst(next.count - keep) }
+            entries = next
         }
         if let n = msg["конец"] as? NSNumber { end = n.int64Value }
+    }
+}
+
+// JournalFix — «Нужно настроить»: одна кнопка на экран, сколько раз и
+// когда последний.
+struct JournalFix {
+    let screen: String
+    let label: String
+    var count: Int
+    var last: String
+}
+
+// JournalPicture — что окно журнала показывает: строки по фильтру (свежие
+// сверху), счётчики разделов, «Нужно настроить» и сводка за сегодня.
+struct JournalPicture {
+    // tableRows — больше строк таблица не получает. Таблица SwiftUI на
+    // каждое обновление обходит все свои строки, даже если пришли три
+    // новые: на 20 000 строк окно замирало на 0,2 с каждые две секунды
+    // слежения и на 0,3–0,7 с на букву поиска; на 2000 — до 25 мс при
+    // слежении и до 70 мс на букву. Счётчики и сводка считаются по всем
+    // записям, старые находит поиск.
+    static let tableRows = 2000
+
+    var rows: [LogEntry] = []
+    var matched = 0 // сколько записей подходит под фильтр, rows — их свежая часть
+    var counts: [String: Int] = [:]
+    var fixes: [JournalFix] = []
+    var errors = 0, drops = 0, todayAll = 0
+
+    // make — один проход по записям. Счётчики разделов считаются с
+    // уровнем и поиском, но без выбора разделов: иначе невыбранный раздел
+    // показывал бы ноль.
+    static func make(_ entries: [LogEntry], search: String, level: String,
+                     sections: Set<String>, today: String) -> JournalPicture {
+        var p = JournalPicture()
+        let q = search.lowercased()
+        var rows: [LogEntry] = []
+        var fixIndex: [String: Int] = [:]
+        for e in entries {
+            if !e.fixScreen.isEmpty {
+                if let i = fixIndex[e.fixScreen] {
+                    p.fixes[i].count += 1
+                    p.fixes[i].last = e.at
+                } else {
+                    fixIndex[e.fixScreen] = p.fixes.count
+                    p.fixes.append(JournalFix(screen: e.fixScreen, label: e.fixLabel, count: 1, last: e.at))
+                }
+            }
+            if e.at.hasPrefix(today) {
+                p.todayAll += 1
+                if e.level == "ошибка" { p.errors += 1 }
+                if e.section == "связь" && e.level != "обычное" { p.drops += 1 }
+            }
+            if level != "все" && e.level != level { continue }
+            if !q.isEmpty && !e.key.contains(q) { continue }
+            p.counts[e.section, default: 0] += 1
+            if sections.isEmpty || sections.contains(e.section) { rows.append(e) }
+        }
+        p.matched = rows.count
+        p.rows = Array(rows.suffix(tableRows).reversed())
+        return p
+    }
+}
+
+// JournalScreen — картина окна журнала. Пересчитывается в стороне от
+// главного потока и только когда поменялись записи или фильтр; поиск — с
+// паузой после последней буквы. Раньше всё считалось заново в каждой
+// перерисовке окна, а она бывает и от выбора строки: с двадцатью тысячами
+// записей окно замирало на треть секунды на каждую букву поиска.
+final class JournalScreen: ObservableObject {
+    @Published private(set) var picture = JournalPicture()
+    // table — номер таблицы окна. Меняется, когда строки сменились
+    // целиком: другой фильтр, первый ответ агента, новых записей больше,
+    // чем помещается в таблицу. Тогда окно ставит таблицу заново, а не
+    // разбирает разницу: на разнице в тысячи строк AppKit сам, из пересчёта
+    // высоты строк, пишет «reentrant operation in its NSTableView delegate» —
+    // без нашего кода в стеке — и обещает со временем сделать это падением.
+    @Published private(set) var table = 0
+    private var shownFilter = ""
+    private var bag: [AnyCancellable] = []
+    private let queue = DispatchQueue(label: "journal.picture", qos: .userInitiated)
+    private var generation = 0
+
+    init(journal: Journal, filter: JournalFilter) {
+        let search = filter.$search.removeDuplicates()
+            .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
+        Publishers.CombineLatest4(journal.$entries, search,
+                                  filter.$level.removeDuplicates(), filter.$sections.removeDuplicates())
+            .sink { [weak self] entries, search, level, sections in
+                self?.recount(entries, search, level, sections)
+            }
+            .store(in: &bag)
+    }
+
+    private func recount(_ entries: [LogEntry], _ search: String, _ level: String, _ sections: Set<String>) {
+        generation += 1
+        let gen = generation
+        let today = dayFormat.string(from: Date())
+        let shown = search + "\u{1F}" + level + "\u{1F}" + sections.sorted().joined(separator: ",")
+        queue.async { [weak self] in
+            let p = JournalPicture.make(entries, search: search, level: level, sections: sections, today: today)
+            DispatchQueue.main.async {
+                // пока считали, фильтр или записи успели смениться — эта
+                // картина уже не нужна
+                guard let self, gen == self.generation else { return }
+                // прежняя верхняя строка пропала — строки сменились целиком
+                let replaced = self.picture.rows.first.map { top in !p.rows.contains { $0.id == top.id } } ?? !p.rows.isEmpty
+                if replaced || shown != self.shownFilter {
+                    self.shownFilter = shown
+                    self.table += 1
+                }
+                self.picture = p
+            }
+        }
     }
 }
 
@@ -256,37 +378,14 @@ struct JournalView: View {
     @ObservedObject var journal: Journal
     @Binding var follow: Bool
     @ObservedObject var filter: JournalFilter
+    // картина считается в JournalScreen: тело окна только рисует
+    @ObservedObject var screen: JournalScreen
     let act: (String) -> Void
 
-    private func matches(_ e: LogEntry, ignoringSection: Bool = false) -> Bool {
-        if filter.level != "все" && e.level != filter.level { return false }
-        if !ignoringSection && !filter.sections.isEmpty && !filter.sections.contains(e.section) { return false }
-        if !filter.search.isEmpty && !e.text.localizedCaseInsensitiveContains(filter.search) { return false }
-        return true
-    }
-
     var body: some View {
-        let shown = journal.entries.reversed().filter { matches($0) }
-        var counts: [String: Int] = [:]
-        for e in journal.entries where matches(e, ignoringSection: true) { counts[e.section, default: 0] += 1 }
-        var fixIndex: [String: Int] = [:]
-        var fixes: [(screen: String, label: String, count: Int, last: String)] = []
-        for e in journal.entries where !e.fixScreen.isEmpty {
-            if let i = fixIndex[e.fixScreen] {
-                fixes[i].count += 1
-                fixes[i].last = e.at
-            } else {
-                fixIndex[e.fixScreen] = fixes.count
-                fixes.append((e.fixScreen, e.fixLabel, 1, e.at))
-            }
-        }
-        let today = dayFormat.string(from: Date())
-        var errors = 0, drops = 0, todayAll = 0
-        for e in journal.entries where e.at.hasPrefix(today) {
-            todayAll += 1
-            if e.level == "ошибка" { errors += 1 }
-            if e.section == "связь" && e.level != "обычное" { drops += 1 }
-        }
+        let p = screen.picture
+        let shown = p.rows, counts = p.counts, fixes = p.fixes
+        let errors = p.errors, drops = p.drops, todayAll = p.todayAll
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 TextField("Поиск по записям", text: $filter.search)
@@ -370,6 +469,7 @@ struct JournalView: View {
                     }
                 }
             }
+            .id(screen.table)
             .contextMenu(forSelectionType: LogEntry.ID.self) { ids in
                 Button("Скопировать") { copy(ids, from: shown) }
             }
@@ -378,8 +478,14 @@ struct JournalView: View {
                 return text.isEmpty ? [] : [NSItemProvider(object: text as NSString)]
             }
             HStack {
-                Text("Показано \(shown.count) из \(journal.entries.count) · свежие сверху")
-                    .font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if p.matched > shown.count {
+                        Text("Показаны \(shown.count) свежих из \(p.matched) подходящих · всего \(journal.entries.count) · чтобы увидеть старые, уточните поиск")
+                    } else {
+                        Text("Показано \(shown.count) из \(journal.entries.count) · свежие сверху")
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Открыть файл журнала") { act("файл журнала") }
             }
@@ -778,7 +884,9 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
     @objc func openJournal() {
         if journalWindow == nil {
             let follow = Binding(get: { self.follow }, set: { self.follow = $0; if $0 { self.journal.request() } })
-            let view = JournalView(journal: journal, follow: follow, filter: JournalFilter()) { [weak self] what in self?.act(what) }
+            let filter = JournalFilter()
+            let screen = JournalScreen(journal: journal, filter: filter)
+            let view = JournalView(journal: journal, follow: follow, filter: filter, screen: screen) { [weak self] what in self?.act(what) }
             let w = NSWindow(contentViewController: NSHostingController(rootView: view))
             w.title = "Журнал агента"
             w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
