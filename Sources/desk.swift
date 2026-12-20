@@ -809,11 +809,30 @@ final class Desk: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
 
     // ---- значок и меню ----
 
+    private lazy var onlineIcon = menuIcon("SemaTemplate")
+    private lazy var offlineIcon = menuIcon("SemaOfflineTemplate")
+
+    private func menuIcon(_ name: String) -> NSImage? {
+        let size = NSSize(width: 18, height: 18)
+        let icon = NSImage(size: size)
+        for (suffix, pixels) in [("", 18), ("@2x", 36)] {
+            guard let url = Bundle.main.url(forResource: name + suffix, withExtension: "png"),
+                  let data = try? Data(contentsOf: url),
+                  let rep = NSBitmapImageRep(data: data),
+                  rep.pixelsWide == pixels, rep.pixelsHigh == pixels else { continue }
+            rep.size = size
+            icon.addRepresentation(rep)
+        }
+        return icon.representations.isEmpty ? nil : icon
+    }
+
     func draw() {
         guard let button = item.button else { return }
         let name = model.link ? "bubble.left.and.text.bubble.right" : "bubble.left.and.exclamationmark.bubble.right"
         let подпись = model.link ? "Сёма на связи" : "Связи с Сёмой нет"
-        button.image = NSImage(systemSymbolName: name, accessibilityDescription: подпись)
+        button.image = (model.link ? onlineIcon : offlineIcon)
+            ?? NSImage(systemSymbolName: name, accessibilityDescription: подпись)
+        button.image?.accessibilityDescription = подпись
         button.image?.isTemplate = true
         // сколько ждёт — прямо в строке меню: число, когда есть что читать, и
         // точка, когда всё разобрано. Так значок отвечает, не открывая меню

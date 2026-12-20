@@ -7,6 +7,7 @@
 	<key>CFBundleIdentifier</key><string>org.example.semadesk</string>
 	<key>CFBundleExecutable</key><string>SemaDesk</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleIconFile</key><string>SemaDesk.icns</string>
 	<!-- номер подставляет build.sh: выпуск — «1.0.N», сборка руками — «-dev» -->
 	<key>CFBundleShortVersionString</key><string>@ВЕРСИЯ@</string>
 	<key>CFBundleVersion</key><string>@СБОРКА@</string>

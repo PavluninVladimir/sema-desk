@@ -17,7 +17,9 @@ APP="build/SemaDesk.app"
 MIN=13.0
 
 rm -rf build
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp Brand/SemaDesk.icns Brand/SemaTemplate.png Brand/SemaTemplate@2x.png \
+    Brand/SemaOfflineTemplate.png Brand/SemaOfflineTemplate@2x.png "$APP/Contents/Resources/"
 for arch in arm64 x86_64; do
 	swiftc -O -target "$arch-apple-macos$MIN" -o "build/SemaDesk-$arch" Sources/desk.swift
 done
